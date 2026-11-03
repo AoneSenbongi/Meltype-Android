@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <cmath>
 
 int main(int argc, char ** argv) {
     if (argc != 2) return 64;
@@ -34,8 +35,16 @@ int main(int argc, char ** argv) {
     if (meltype_zenz_generate(handle, prompt, grammar, output, sizeof(output), 1) != -4 || output[0] != 0) {
         meltype_zenz_destroy(handle); return 7;
     }
+    const char * choices[] = { "\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E", "\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E", "\xE3\x83\x8B\xE3\x83\x9B\xE3\x83\xB3\xE3\x82\xB4" };
+    double scores[3] = {};
+    if (meltype_zenz_score(nullptr, prompt, choices, 3, scores, 30000) >= 0 ||
+        meltype_zenz_score(handle, prompt, choices, 3, scores, 30000) != 3 ||
+        !std::isfinite(scores[0]) || std::abs(scores[0] - scores[1]) > 1e-6 || scores[0] <= scores[2]) {
+        meltype_zenz_destroy(handle); return 8;
+    }
+    std::printf("scores=%f,%f,%f\n", scores[0], scores[1], scores[2]);
     meltype_zenz_destroy(handle);
     meltype_zenz_destroy(nullptr);
-    std::puts("PASS: model load, Japanese generation, grammar, deadline, invalid handles and output bound");
+    std::puts("PASS: model load, Japanese generation, grammar, deadline, invalid handles, output bound and complete-candidate scoring");
     return 0;
 }

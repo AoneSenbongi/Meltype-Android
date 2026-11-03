@@ -6,7 +6,8 @@ class Tests(unittest.TestCase):
         root = Path(__file__).parents[1] / 'Meltype.Android'
         source = (root / 'KeyboardService.cs').read_text(encoding='utf-8')
         runtime = (root / 'KeyboardService.Zenz.cs').read_text(encoding='utf-8')
-        self.assertIn('contextEvaluator: ContextEvaluatorForEditor(allowLearning)', source)
+        self.assertIn('contextEvaluator: godan ? null : ContextEvaluatorForEditor(allowLearning)', source)
+        self.assertIn('godanEvaluator: godan ? ContextEvaluatorForEditor(readOnlyFeaturesAllowed) : null', source)
         self.assertIn('if (!allowLearning) return null;', runtime)
         self.assertIn('_preferences?.Current.LocalZenz != true', runtime)
         self.assertIn('_zenzEvaluator?.ClearCaches()', runtime)
@@ -81,7 +82,8 @@ class Tests(unittest.TestCase):
 
     def test_insets_not_double_added(self):
         source = (Path(__file__).parents[1] / 'Meltype.Android/KeyboardService.cs').read_text(encoding='utf-8')
-        self.assertTrue('Dp(48)' not in source, 'A fixed navigation height leaves an extra gap on separately inset devices')
+        insets = source.split('private sealed class KeyboardInsets')[1]
+        self.assertNotIn('Dp(48)', insets, 'A fixed navigation height leaves an extra gap on separately inset devices')
         self.assertTrue('WindowInsets.Type.CaptionBar()' in source, 'IME caption buttons must be included')
         self.assertTrue('KeyboardInsetLayout.BottomPadding(' in source, 'Subtract the space already reserved outside the input view')
         self.assertTrue('root.LayoutChange +=' in source, 'Recompute after the input view has its final bounds')

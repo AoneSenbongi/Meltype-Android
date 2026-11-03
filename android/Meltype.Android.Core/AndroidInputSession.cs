@@ -20,9 +20,21 @@ public sealed class AndroidInputSession : ICompositionHost
     private char? _character;
     private readonly TouchInputHistory _touchInput = new();
     private long _time;
+    private readonly TypingPause _typingPause = new();
+    private readonly bool _pauseReview, _freezeOnCommit;
+    private readonly Func<long> _clock;
+    private readonly Action<TypingTimingEvent>? _timing;
+    private long? _lastTimingInput;
+    private long? _inputEventTime;
+    private string? _displayedText, _displayedRaw;
     private bool _english;
     public bool English => _english;
     private readonly PersonalTypoLearning? _typoLearning;
+    private readonly SemanticConversionLearning? _conversionLearning;
+    public GodanCompositionState? GodanState { get; }
+    private int _godanEditDepth;
+    private readonly GodanCandidateRanking? _godanRanking;
+    private bool _godanCandidatesOnly;
     private readonly Func<bool> _canLearnTypos;
     private readonly Func<string, bool> _registeredReading;
     private CancellationTokenSource _typoLearningCancel = new();
@@ -33,7 +45,13 @@ public sealed class AndroidInputSession : ICompositionHost
         ["です", "ます", "でした", "ました", "ません", "ない", "なかった", "だった", "である", "だ", "と思う", "と思います"];
     public CompositionView? View { get; private set; }
     public bool Katakana { get; private set; }
+    public bool ApplyDakuten(bool handakuten) => EditGodan("Dakuten", () => _controller.ApplyDakuten(handakuten));
+    public bool ToggleSmallLast() => EditGodan("SmallLarge", _controller.ToggleSmallLast);
+    public bool CycleKanaVariant() => EditGodan("CycleKana", _controller.CycleKanaVariant);
+
     public void ToggleKana()
+        => EditGodan("ToggleKana", ToggleKanaCore);
+    private void ToggleKanaCore()
     {
         if (_english || ChoosingBrackets || string.IsNullOrEmpty(View?.Text)) return;
         Katakana = !Katakana;
@@ -48,6 +66,15 @@ public sealed class AndroidInputSession : ICompositionHost
         Commit();
         _brackets = quotes ? ["「」", "｢｣", "『』", "【】"] : ["()", "（）", "{}", "｛｝", "[]", "［］"];
         _bracketIndex = quotes ? 0 : _preferences().FullWidthParentheses ? 1 : 0;
+        ShowBrackets();
+    }
+    public void BeginBracketConversion(string pair)
+    {
+        BeginBracketConversion(pair is "「」" or "｢｣" or "『』" or "【】");
+        if (pair == "()") return; // Preserve the existing full-width preference.
+        var index = Array.IndexOf(_brackets!, pair);
+        if (index < 0) { _brackets = [pair]; index = 0; }
+        _bracketIndex = index;
         ShowBrackets();
     }
     private void ShowBrackets()
@@ -66,28 +93,49 @@ public sealed class AndroidInputSession : ICompositionHost
         Action<int, string, CompositionView?> output, Func<InputPreferences>? preferences = null, bool learningAllowed = true,
         AndroidUserDictionary? userDictionary = null, PersonalRomajiTypos? personalTypos = null,
         Func<string?>? clipboard = null, Func<(string? Before, string? After)>? surrounding = null, string? stateDirectory = null,
-        IContextEvaluator? contextEvaluator = null, bool coherentRomanReview = false)
+        IContextEvaluator? contextEvaluator = null, bool coherentRomanReview = false,
+        bool reviewAtTypingPause = false, Func<long>? clock = null, Action<TypingTimingEvent>? timing = null,
+        bool enableTypoCorrection = true, bool godanInput = false, bool allowReadOnlyFeatures = false, IContextEvaluator? godanEvaluator = null)
     {
+        if (godanInput) { learningAllowed = false; contextEvaluator = null; enableTypoCorrection = false; coherentRomanReview = false; }
+        GodanState = godanInput ? new() : null;
+        _godanRanking = godanInput && godanEvaluator is not null ? new(godanEvaluator) : null;
+        _clock = clock ?? (() => Environment.TickCount64);
+        _timing = learningAllowed ? timing : null;
+        _freezeOnCommit = !godanInput && reviewAtTypingPause;
+        _pauseReview = !godanInput && reviewAtTypingPause && contextEvaluator is not null;
         _output = output;
         preferences ??= () => new InputPreferences();
-        _preferences = preferences; _clipboard = learningAllowed ? clipboard : null; _surrounding = surrounding;
+        _preferences = preferences; _clipboard = learningAllowed || allowReadOnlyFeatures ? clipboard : null; _surrounding = surrounding;
         string? StateFile(string file) => learningAllowed && stateDirectory != null ? System.IO.Path.Combine(stateDirectory, file) : null;
         _registeredReading = raw => (userDictionary?.Lookup(new Meltype.Detection.RomajiDetector().ConvertLenient(raw, true)).Count ?? 0) > 0;
         _canLearnTypos = () => contextEvaluator is not null && learningAllowed && preferences().LearningEnabled && preferences().LocalZenz;
         if (learningAllowed && stateDirectory != null && contextEvaluator != null)
             _typoLearning = new PersonalTypoLearning(StateFile("zenz-personal-typos.json")!, contextEvaluator, _canLearnTypos);
+        if (learningAllowed && stateDirectory != null && contextEvaluator is IContextScorer scorer)
+        {
+            _conversionLearning = new SemanticConversionLearning(StateFile("zenz-conversion-preferences.json")!, contextEvaluator, scorer,
+                _canLearnTypos, reading => (userDictionary?.Lookup(reading) ?? []).Concat(candidates(reading)).Distinct().ToArray());
+            if (converter is AndroidMozcConverter mozc)
+            {
+                var previousLearningPolicy = mozc.LearningEnabled;
+                mozc.LearningEnabled = () => previousLearningPolicy() && !_conversionLearning.Active;
+            }
+        }
         var languages = new LanguageMemory(StateFile("language-memory.json"));
         var detector = CompositionDetector.CreateDefault();
         if (learningAllowed && preferences().LearningEnabled) detector.Memory = languages;
         var predictor = new Predictor(new PhraseHistory(StateFile("phrase-history.tsv")), userDictionary?.CompositionDictionary, null);
+        IContextEvaluator? controllerEvaluator = (IContextEvaluator?)_conversionLearning ?? contextEvaluator;
+        if (controllerEvaluator is not null && _timing is not null) controllerEvaluator = new TimedContextEvaluator(controllerEvaluator, _timing, _clock);
         _controller = new CompositionController(_gate, detector, converter, this,
-            new CompositionOptions { ContextEvaluator = contextEvaluator, ContextDebounceMs = 0, ContextOnClauseChange = true, ContextDisplayOnly = true, ContextKanaConversion = true, LearnedRomajiFix = raw => _typoLearning?.Find(raw), ShiftArrowsConvertAutoEnglish = true, FullWidthCommaPeriod = true, Comma = () => preferences().Comma[0],
+            new CompositionOptions { DeleteKanaCharacter = godanInput, ContextEvaluator = controllerEvaluator, ConversionLearning = sample => _conversionLearning?.Observe(sample) == true, ContextDebounceMs = 0, ContextOnClauseChange = true, ContextDisplayOnly = true, ContextKanaConversion = true, LearnedRomajiFix = raw => _typoLearning?.Find(raw), ShiftArrowsConvertAutoEnglish = true, FullWidthCommaPeriod = true, Comma = () => preferences().Comma[0],
                 TouchRomajiAlternatives = raw => learningAllowed && preferences().LearningEnabled ? _touchInput.Alternatives(raw) : [],
-                RuleBasedRomanReview = contextEvaluator is null, CoherentRomanReview = coherentRomanReview,
+                RuleBasedRomanReview = enableTypoCorrection && contextEvaluator is null, CoherentRomanReview = coherentRomanReview, ReviewAtTypingPause = _pauseReview,
                 Period = () => preferences().Period[0], LearningEnabled = () => learningAllowed && preferences().LearningEnabled, LiveConversion = () => true, LiveConversionMinLength = 2,
                 Candidates = BuiltInCandidates.Value,
                 Predictor = predictor, Languages = languages,
-                Predictions = () => learningAllowed && preferences().LearningEnabled && preferences().Predictions,
+                Predictions = () => (learningAllowed && preferences().LearningEnabled || allowReadOnlyFeatures) && preferences().Predictions,
                 Learning = () => learningAllowed && preferences().LearningEnabled,
                 CursorIntoBrackets = () => preferences().CursorIntoBrackets,
                 CalculatorCandidates = () => preferences().CalculatorCandidates,
@@ -110,7 +158,10 @@ public sealed class AndroidInputSession : ICompositionHost
                     learningAllowed && preferences().LearningEnabled &&
                     (userDictionary?.Lookup(new Meltype.Detection.RomajiDetector().ConvertLenient(letters, true)).Count ?? 0) == 0
                         ? personalTypos.Fix(letters, final) : null,
-                CorrectTypos = () => learningAllowed && preferences().LearningEnabled,
+                CorrectTypos = () => enableTypoCorrection && learningAllowed && preferences().LearningEnabled,
+                CorrectionCandidates = godanInput ? reading => !_english
+                    ? GodanReadingCorrections.DetailedCandidates(reading, candidates, BuiltInCandidates.Value, userDictionary) : [] : null,
+                AlphanumericVariantsAtEnd = godanInput,
                 MoreCandidates = reading => (userDictionary?.Lookup(reading) ?? []).Concat(candidates(reading)).Distinct().ToArray(), AutoCorrect = () => false });
     }
 
@@ -121,9 +172,13 @@ public sealed class AndroidInputSession : ICompositionHost
         _editedWrong = null;
         Commit();
         _english = english;
+        if (!english && GodanState is not null) _controller.RestoreAutomaticMode();
     }
 
     public void Character(char character, LetterTouch? touch = null)
+        => EditGodan("Character", () => CharacterCore(character, touch));
+
+    private void CharacterCore(char character, LetterTouch? touch)
     {
         _touchInput.Append(_controller.RawInput, character, touch);
         if (ChoosingBrackets)
@@ -141,7 +196,14 @@ public sealed class AndroidInputSession : ICompositionHost
         '$' => 0x34, '%' => 0x35, '^' => 0x36, '&' => 0x37, '<' => 0xBC, '>' => 0xBE,
         '\n' => 0x0D, _ => char.ToUpperInvariant(character)
         }, character);
-        if (character is ',' or '.' or '!' or '?') _controller.ReviewInputBoundary();
+        if (!_pauseReview && character is ',' or '.' or '!' or '?') _controller.ReviewInputBoundary();
+    }
+
+    public void GodanShortcut(string input)
+    {
+        var (roman, replaceTail) = _english ? (input, 0) : GodanKeyboard.ShortcutInput(input, _controller.PendingInput);
+        for (var i = 0; i < replaceTail; i++) Key(0x08);
+        foreach (var character in roman) Character(character);
     }
 
     public void Space(bool fullWidth)
@@ -162,7 +224,32 @@ public sealed class AndroidInputSession : ICompositionHost
     }
 
     public void Key(int code, char? character = null, bool shift = false)
+        => EditGodan(code == 0x08 ? "Backspace" : $"Key:{code}", () => KeyCore(code, character, shift));
+
+    private void KeyCore(int code, char? character, bool shift)
     {
+        if (_freezeOnCommit && !_english && !ChoosingBrackets && code == 0x0D && View is not null)
+        {
+            _commitRaw = _controller.RawInput;
+            if (View.Converting) { RecordTimingAction(TypingTimingKind.Commit); CancelTypingPause(preserveResult: true); _controller.CommitSelectedPrefix(); }
+            else CommitShown();
+            return;
+        }
+        if (_pauseReview)
+        {
+            if (!_english && _preferences().LocalZenz && character is { } letter &&
+                (char.IsAsciiLetterOrDigit(letter) || letter is ',' or '.' or '!' or '?'))
+            {
+                var at = _inputEventTime ?? _clock();
+                var interval = _lastTimingInput is { } previous ? Math.Max(0, at - previous) : (long?)null;
+                if (_controller.ContextEvaluationPending) _timing?.Invoke(new(TypingTimingKind.Cancel, at, Status: 1));
+                _controller.CancelContextReview();
+                _typingPause.Record(at);
+                _lastTimingInput = _preferences().LearningEnabled ? at : null;
+                if (_lastTimingInput is not null) _timing?.Invoke(new(TypingTimingKind.Input, at, IntervalMs: interval, DelayMs: _typingPause.DelayMilliseconds));
+            }
+            else CancelTypingPause(preserveResult: true);
+        }
         if (code is not (0x0D or 0x20) && character is not (>= 'a' and <= 'z') && character is not (',' or '.' or '!' or '?')) _touchInput.Clear();
         _commitRaw = _controller.RawInput;
         if (code == 0x08 && !_english && View is { Converting: false } && _canLearnTypos())
@@ -218,8 +305,88 @@ public sealed class AndroidInputSession : ICompositionHost
     }
 
     private long NextTime() => _time = Math.Max(_time + 1, Environment.TickCount64);
-    public void PollContextEvaluation(long now) => _controller.PollContextEvaluation(now);
-    public bool ContextEvaluationPending => _controller.ContextEvaluationPending;
+
+    private GodanInputSnapshot GodanSnapshot() => new(_controller.RawInput, _controller.InputReading,
+        _controller.PendingInput, View?.Converting == true);
+
+    private T EditGodan<T>(string operation, Func<T> edit, GodanStroke? stroke = null)
+    {
+        if (_godanEditDepth == 0) _godanRanking?.Reset();
+        if (GodanState is null || _english || _godanEditDepth > 0) return edit();
+        var before = GodanSnapshot();
+        _godanEditDepth++;
+        T result;
+        try { result = edit(); }
+        finally { _godanEditDepth--; }
+        var after = GodanSnapshot();
+        if (after.Raw.Length == 0 && operation != "Backspace") GodanState.Clear();
+        else GodanState.Record(operation, stroke, before, after);
+        return result;
+    }
+    private void EditGodan(string operation, Action edit, GodanStroke? stroke = null) =>
+        EditGodan<object?>(operation, () => { edit(); return null; }, stroke);
+
+    public void GodanInput(GodanKey key, GodanDirection direction, bool shift = false)
+    {
+        if (key.Action(direction) is not { } action) return;
+        var stroke = new GodanStroke(key.Label, direction, action, shift);
+        EditGodan("Stroke", () =>
+        {
+            switch (action.Kind)
+            {
+                case GodanActionKind.Punctuation: Character(action.Input == "、" ? ',' : '.'); break;
+                case GodanActionKind.Brackets: BeginBracketConversion(action.Input); break;
+                case GodanActionKind.SmallLarge: ToggleSmallLast(); break;
+                case GodanActionKind.CycleKana: CycleKanaVariant(); break;
+                case GodanActionKind.Dakuten: ApplyDakuten(false); break;
+                case GodanActionKind.Handakuten: ApplyDakuten(true); break;
+                default:
+                    GodanShortcut(shift ? action.Input.ToUpperInvariant() : action.Input);
+                    break;
+            }
+        }, stroke);
+    }
+    public void SetInputEvent(long? timestamp, string? displayedText = null, string? displayedRaw = null)
+    { _inputEventTime = timestamp; _displayedText = displayedText; _displayedRaw = displayedRaw; }
+    public string RawInput => _controller.RawInput;
+    public bool PollContextEvaluation(long now)
+    {
+        if (GodanState is not null && !_preferences().LocalZenz) _godanRanking?.Reset();
+        if (_typingPause.Take(now) && _preferences().LocalZenz)
+        {
+            _timing?.Invoke(new(TypingTimingKind.PauseDue, now, DelayMs: _typingPause.DelayMilliseconds,
+                IdleMs: _lastTimingInput is { } last ? Math.Max(0, now - last) : null));
+            _controller.ReviewTypingPause(now);
+        }
+        _controller.PollContextEvaluation(now);
+        if (_godanRanking?.Poll(now) is not { } preferred) return false;
+        _godanCandidatesOnly = true;
+        try { return _controller.PrioritizeCandidate(preferred); }
+        finally { _godanCandidatesOnly = false; }
+    }
+    public bool ContextEvaluationPending => _typingPause.Due is not null || _controller.ContextEvaluationPending || _godanRanking?.Pending == true;
+    public int? ContextPollDelay(long now) => _controller.ContextEvaluationPending || _godanRanking?.Pending == true ? 8 :
+        _typingPause.Due is { } due ? (int)Math.Clamp(due - now, 1, 1000) : null;
+    private void CancelTypingPause(bool preserveResult = false)
+    {
+        if (_typingPause.Due is not null || _controller.ContextEvaluationPending || _godanRanking?.Pending == true)
+            _timing?.Invoke(new(TypingTimingKind.Cancel, _inputEventTime ?? _clock()));
+        _typingPause.Cancel(); if (_pauseReview) _controller.CancelContextReview(preserveResult);
+    }
+    private void RecordTimingAction(TypingTimingKind kind)
+    {
+        if (_lastTimingInput is not { } last) return;
+        var at = _inputEventTime ?? _clock();
+        _timing?.Invoke(new(kind, at, IdleMs: Math.Max(0, at - last)));
+        _lastTimingInput = null;
+    }
+    private void CommitShown()
+    {
+        RecordTimingAction(TypingTimingKind.Commit);
+        var text = _displayedRaw == _controller.RawInput && _displayedText is not null ? _displayedText : View?.Text;
+        CancelTypingPause();
+        if (text is not null) _controller.CommitDisplayed(text);
+    }
 
     private void PumpKey(int code, bool up)
     {
@@ -234,7 +401,7 @@ public sealed class AndroidInputSession : ICompositionHost
         else if (shift) { Commit(); CommitText(" "); }
         else Character(' ');
     }
-    public void SelectPrediction(int index) { _touchInput.Clear(); _controller.CommitPredictionAt(index); }
+    public void SelectPrediction(int index) => EditGodan("SelectPrediction", () => { _touchInput.Clear(); _controller.CommitPredictionAt(index); });
     public void ForgetPrediction(int index) { _touchInput.Clear(); _controller.ForgetPredictionAt(index); }
     public string? ClipboardText
     {
@@ -247,26 +414,44 @@ public sealed class AndroidInputSession : ICompositionHost
     }
 
     public void SelectPosition(int offset)
+        => EditGodan("SelectPosition", () => SelectPositionCore(offset));
+    private void SelectPositionCore(int offset)
     {
+        RecordTimingAction(TypingTimingKind.Selection);
+        CancelTypingPause(preserveResult: true);
         _touchInput.Clear();
         if (!_english && !ChoosingBrackets) _controller.SelectClauseAt(offset);
     }
 
-    public void Select(int index)
+    public void Select(int index, string? selectedText = null)
+        => EditGodan("Select", () => SelectCore(index, selectedText));
+    public void SelectCandidateText(string candidate, string expectedText, int expectedClause)
     {
+        if (View is not { } view || view.Text != expectedText || view.SelectedClause != expectedClause) return;
+        var index = view.Candidates.ToList().IndexOf(candidate);
+        if (index >= 0) Select(index);
+    }
+    private void SelectCore(int index, string? selectedText)
+    {
+        RecordTimingAction(TypingTimingKind.Selection);
+        CancelTypingPause(preserveResult: true);
         _touchInput.Clear();
         _commitRaw = _controller.RawInput;
         if (ChoosingBrackets)
         { if (index >= 0 && index < _brackets!.Length) { _bracketIndex = index; CommitBracket(); } return; }
-        if (View is not { } view || index < 0 || index >= view.Candidates.Count) return;
+        if (View is not { } view) return;
+        if (selectedText is not null) index = view.Candidates.ToList().IndexOf(selectedText);
+        if (index < 0 || index >= view.Candidates.Count) return;
         if (view.Converting) _controller.SelectCandidate(index);
         else if (!_controller.SelectLiveCandidate(view.SelectedClause, view.Candidates[index])) return;
         _controller.CommitSelectedPrefix();
     }
-    public void Commit() { _commitRaw = _controller.RawInput; if (ChoosingBrackets) CommitBracket(); else if (!_controller.CommitVisibleEnglish()) _controller.CommitPending(); }
-    public void Reset() { _touchInput.Clear(); _typoLearningCancel.Cancel(); _typoLearningCancel.Dispose(); _typoLearningCancel = new(); _editedWrong = _commitRaw = null; _controller.Reset(); _controller.ResetContext(); _gate.Abort(); _brackets = null; Katakana = false; View = null; }
+    public void Commit() => EditGodan("Commit", () => { _commitRaw = _controller.RawInput; if (ChoosingBrackets) CommitBracket(); else if (_freezeOnCommit && View is not null) CommitShown(); else if (!_controller.CommitVisibleEnglish()) _controller.CommitPending(); });
+    public void Reset() { _godanRanking?.Reset(); GodanState?.Clear(); RecordTimingAction(TypingTimingKind.Reset); _typingPause.Reset(); SetInputEvent(null); _touchInput.Clear(); _typoLearningCancel.Cancel(); _typoLearningCancel.Dispose(); _typoLearningCancel = new(); _editedWrong = _commitRaw = null; _controller.Reset(); _controller.ResetContext(); _gate.Abort(); _brackets = null; Katakana = false; View = null; }
     public void CommitText(string text)
     {
+        _godanRanking?.Reset();
+        _typingPause.Cancel();
         _touchInput.Clear();
         if (_editedWrong is { } wrong && _commitRaw is { } raw && _canLearnTypos() && _typoLearning != null &&
             !_english && !_registeredReading(wrong) && !_registeredReading(raw) && text.Any(c => c is >= 'ぁ' and <= 'ゖ' or >= 'ァ' and <= 'ヺ' or >= '\u3400' and <= '\u9FFF'))
@@ -281,9 +466,10 @@ public sealed class AndroidInputSession : ICompositionHost
     public void Show(CompositionView view)
     {
         View = view.Converting || !_preferences().ShowCandidatesWhileTyping ? view : _controller.LiveCandidateView(view);
-        _output(0, View.Text, View);
+        _godanRanking?.Update(!_english && _preferences().LocalZenz && view.Converting ? _controller.CandidateRankingRequest : null);
+        _output(_godanCandidatesOnly ? 8 : 0, View.Text, View);
     }
-    public void Hide() { Katakana = false; View = null; _output(2, "", null); }
+    public void Hide() { _godanRanking?.Reset(); Katakana = false; View = null; _output(2, "", null); }
     public void DeleteBackward(int count) => _output(3, count.ToString(), null);
     public void Replay(KeyEvent e)
     {

@@ -7,7 +7,7 @@ using Meltype.Composition;
 namespace Meltype.AndroidCore;
 
 /// <summary>Serialized CPU inference. No networking, text logging, or document access.</summary>
-public sealed class NativeZenzEvaluator(string modelPath, Action? prepareModel = null) : IContextEvaluator, IDisposable
+public sealed class NativeZenzEvaluator(string modelPath, Action? prepareModel = null) : IContextEvaluator, IContextScorer, IDisposable
 {
     public const string ModelSha256 = "29C223D4C23327B80FD13EBB5AB2555057A46317997D5DA391584FFBEF0DB673";
     private readonly object _gate = new();
@@ -43,10 +43,16 @@ public sealed class NativeZenzEvaluator(string modelPath, Action? prepareModel =
 
     public Task<string?> EvaluateAsync(ContextRequest request, CancellationToken cancellation)
     {
-        if (_disposed || request.Candidates.Count < (request.KanaConversion ? 1 : 2) || request.Candidates.Count > 5 || request.Candidates.Any(c => c.Length is 0 or > 64 ||
+        if (_disposed || request.Candidates.Count < (request.KanaConversion ? 1 : 2) || request.Candidates.Count > (request.GodanRanking ? 32 : 5) || request.Candidates.Any(c => c.Length is 0 or > 64 ||
             c.Any(char.IsControl) || !ZenzCandidateRules.AllowsCandidate(request, c))) return Task.FromResult<string?>(null);
         var copy = request with { Left = request.Left[^Math.Min(64, request.Left.Length)..],
-            Right = request.Right[..Math.Min(32, request.Right.Length)], Candidates = request.Candidates.ToArray() };
+            Right = request.Right[..Math.Min(32, request.Right.Length)], Candidates = request.Candidates.ToArray(),
+            ReadingCandidates = request.ReadingCandidates?.ToArray() };
+        var options = copy.GodanRanking ? GodanCandidateScoring.Options(copy) : [];
+        if (copy.GodanRanking && (options.Count is < 2 or > 64 || options.Any(c =>
+            !copy.Candidates.Contains(c.Text,StringComparer.Ordinal) || !double.IsFinite(c.EditCost) || c.EditCost < 0 ||
+            c.Reading.Length is < 2 or > 32 || c.Reading.Any(ch=>ch is not (>= 'ぁ' and <= 'ゖ' or 'ー'))) ||
+            copy.Candidates.Any(c=>!options.Any(o=>o.Text==c)))) return Task.FromResult<string?>(null);
         return Task.Run<string?>(() =>
         {
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation, _lifetime.Token);
@@ -58,6 +64,13 @@ public sealed class NativeZenzEvaluator(string modelPath, Action? prepareModel =
                     if (!EnsureLoaded()) return null;
                     if (linked.IsCancellationRequested) return null;
                     using var registration = linked.Token.Register(() => Cancel(_handle));
+                    if (copy.GodanRanking)
+                    {
+                        var scores = new double[options.Count];
+                        var status = ScoreMany(_handle,GodanCandidateScoring.Prompt(copy),
+                            string.Join('\n',options.Select(GodanCandidateScoring.Completion)),scores,scores.Length,5800);
+                        return status == 0 && !linked.IsCancellationRequested ? GodanCandidateScoring.Best(options,scores) : null;
+                    }
                     var output = new byte[2048];
                     var count = Generate(_handle, ZenzCandidateRules.Prompt(copy), copy.KanaConversion ? null : ZenzCandidateRules.Grammar(copy), output, output.Length, 1400);
                     if (count <= 0 || count >= output.Length || linked.IsCancellationRequested) return null;
@@ -76,6 +89,35 @@ public sealed class NativeZenzEvaluator(string modelPath, Action? prepareModel =
         });
     }
 
+    public Task<IReadOnlyList<double>?> ScoreAsync(ContextRequest request, IReadOnlyList<string> candidates, CancellationToken cancellation)
+    {
+        if (_disposed || !request.KanaConversion || candidates.Count is < 1 or > 5 ||
+            candidates.Any(c => !ZenzCandidateRules.AllowsCandidate(request, c))) return Task.FromResult<IReadOnlyList<double>?>(null);
+        var copy = request with { Left = request.Left[^Math.Min(64, request.Left.Length)..], Right = request.Right[..Math.Min(32, request.Right.Length)] };
+        var choices = candidates.ToArray();
+        return Task.Run<IReadOnlyList<double>?>(() =>
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation, _lifetime.Token);
+            lock (_gate)
+            {
+                if (_disposed || _unavailable || linked.IsCancellationRequested) return null;
+                var pointers = new IntPtr[choices.Length];
+                try
+                {
+                    if (!EnsureLoaded() || linked.IsCancellationRequested) return null;
+                    for (var i = 0; i < choices.Length; i++) pointers[i] = Marshal.StringToCoTaskMemUTF8(choices[i]);
+                    using var registration = linked.Token.Register(() => Cancel(_handle));
+                    var scores = new double[choices.Length];
+                    var count = Score(_handle, ZenzCandidateRules.Prompt(copy), pointers, pointers.Length, scores, 1400);
+                    return count == scores.Length && scores.All(double.IsFinite) && !linked.IsCancellationRequested ? scores : null;
+                }
+                catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException or IOException or UnauthorizedAccessException)
+                { Diagnostics.Log.Warn("zenzの候補採点を使用できません: " + error.GetType().Name); return null; }
+                finally { foreach (var pointer in pointers) if (pointer != IntPtr.Zero) Marshal.FreeCoTaskMem(pointer); }
+            }
+        });
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
@@ -89,8 +131,14 @@ public sealed class NativeZenzEvaluator(string modelPath, Action? prepareModel =
     [DllImport("meltype_zenz", EntryPoint = "meltype_zenz_generate", CallingConvention = CallingConvention.Cdecl)]
     private static extern int Generate(IntPtr handle, [MarshalAs(UnmanagedType.LPUTF8Str)] string prompt,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string? grammar, [Out] byte[] output, int capacity, int timeoutMs);
+    [DllImport("meltype_zenz", EntryPoint = "meltype_zenz_score_many", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int ScoreMany(IntPtr handle, [MarshalAs(UnmanagedType.LPUTF8Str)] string prompt,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string completions, [Out] double[] scores, int count, int timeoutMs);
     [DllImport("meltype_zenz", EntryPoint = "meltype_zenz_cancel", CallingConvention = CallingConvention.Cdecl)]
     private static extern void Cancel(IntPtr handle);
+    [DllImport("meltype_zenz", EntryPoint = "meltype_zenz_score", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int Score(IntPtr handle, [MarshalAs(UnmanagedType.LPUTF8Str)] string prompt,
+        [In] IntPtr[] candidates, int count, [Out] double[] scores, int timeoutMs);
     [DllImport("meltype_zenz", EntryPoint = "meltype_zenz_destroy", CallingConvention = CallingConvention.Cdecl)]
     private static extern void Destroy(IntPtr handle);
 }

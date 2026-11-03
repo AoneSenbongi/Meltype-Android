@@ -10,7 +10,7 @@ class Tests(unittest.TestCase):
     def test_theme_reapplies_persistent_candidate_row_buttons(self):
         source = self.service()
         apply_theme = source.split('private bool ApplyTheme()')[1].split('public override void OnConfigurationChanged')[0]
-        for button in ['_clipboardButton', '_oneHandButton', '_hide']:
+        for button in ['_clipboardButton', '_oneHandButton', '_settingsButton', '_hide']:
             self.assertIn(f'MobileStyle.KeyboardKey({button}, function: true)', apply_theme,
                           f'{button} is created once and must be re-styled when the theme changes')
 
@@ -26,7 +26,7 @@ class Tests(unittest.TestCase):
             body = source.split(method)[1].split(end)[0]
             self.assertNotIn('var wasDark = MobileStyle.Dark;', body,
                              'MobileStyle.Dark is also written by MainActivity, so a shared delta misses changes')
-            self.assertIn('if (ApplyTheme())', body)
+            self.assertIn('if (ApplyTheme()', body)
 
     def test_night_ime_theme_overrides_navigation_bar(self):
         night = (Path(__file__).parents[1] / 'Meltype.Android/Resources/values-night/styles.xml').read_text(encoding='utf-8')

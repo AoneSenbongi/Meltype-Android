@@ -1,14 +1,14 @@
 # Meltype Android
 
-日英を切り替えずに入力できる、Android向けの日本語キーボードです。QWERTY配列のローマ字入力をライブ変換し、変換の区切りや候補を画面上で調整できます。
+日英を切り替えずに入力できる、Android向けの日本語キーボードです。QWERTY／GODAN配列のローマ字入力をライブ変換し、変換の区切りや候補を画面上で調整できます。
 
-現在のバージョンは1.2.2です。OSと独立したテーマ選択を追加し、キーボードの枠線を従来の細さに戻しました。入力内容をサーバーへ送らず、端末内で処理します。
+現在のバージョンは1.3.0です。GODAN配列と、入力先アプリを離れずに操作できるキーボード内設定を追加しました。入力内容をサーバーへ送らず、端末内で処理します。
 
 ## インストールする
 
 Android 8.0以降のarm64端末に対応します。x86_64はエミュレーターで検証しています。
 
-1. [最新版のダウンロード](https://github.com/AoneSenbongi/Meltype-Android/releases/latest)を開き、`Meltype-Android-1.2.2.apk`を取得します。
+1. [最新版のダウンロード](https://github.com/AoneSenbongi/Meltype-Android/releases/latest)を開き、`Meltype-Android-1.3.0.apk`を取得します。
 2. APKを開いてインストールします。Androidから求められた場合は、このファイルを開いたアプリにインストールを許可します。
 3. Meltypeアプリを開き、「有効にする」でMeltypeを有効にします。
 4. 「キーボードを選ぶ」でMeltypeを選び、試し書き欄で入力します。
@@ -32,15 +32,25 @@ Android 8.0以降のarm64端末に対応します。x86_64はエミュレータ�
 
 候補をタップすると選んだ文節まで確定し、後ろの文節は編集を続けられます。
 
-![文節を調整する操作例](https://raw.githubusercontent.com/AoneSenbongi/Meltype-Android/android-1.2.2/docs/images/android-1.0.0-boundary.svg)
+![文節を調整する操作例](https://raw.githubusercontent.com/AoneSenbongi/Meltype-Android/android-1.3.0/docs/images/android-1.0.0-boundary.svg)
 
 ### 誤入力を補正する
 
 端末内AIが文脈を使って変換・誤字候補を評価します。同じ条件の判定結果を再利用し、補正結果が決まった後の重複する推論を省くことで、処理の待ち時間を減らしています。通常の候補を手動で選ぶ操作も使えます。
 
-AIをOFFにした場合も、既存の誤字規則とキーの境界付近のタッチを使う補正が働きます。タッチによる補正は、同じ段の近隣キーから案が一つに絞れる場合に適用します。キー中央、既知の日本語の読み、明示的な英語指定、学習禁止欄は保護します。曖昧な場合や変換に失敗した場合は元の入力を保持します。
+QWERTYでは、AIをOFFにした場合も既存の誤字規則とキーの境界付近のタッチを使う補正が働きます。タッチによる補正は、同じ段の近隣キーから案が一つに絞れる場合に適用します。キー中央、既知の日本語の読み、明示的な英語指定、学習禁止欄は保護します。曖昧な場合や変換に失敗した場合は元の入力を保持します。
 
-AIと変換の学習が両方ONの場合、未確定の短いローマ字を手動で訂正して確定すると、承認された訂正から個人の誤字傾向を学習します。1回承認された訂正を次回からの補正候補に使い、キーの押し間違い・脱字・重複・順序逆転の傾向を別の語にも応用します。モデルの重みは変更しません。補正には誤りがあり、入力を続けると訂正が戻る場合もあります。長期的な補正精度は未確認です。
+QWERTYでAIと変換の学習が両方ONの場合、未確定の短いローマ字を手動で訂正して確定すると、承認された訂正から個人の誤字傾向を学習します。1回承認された訂正を次回からの補正候補に使い、キーの押し間違い・脱字・重複・順序逆転の傾向を別の語にも応用します。モデルの重みは変更しません。補正には誤りがあり、入力を続けると訂正が戻る場合もあります。長期的な補正精度は未確認です。
+
+### GODAN配列とキーボード内設定
+
+候補バーの⚙でキー部分全体を設定画面に切り替え、配列・テーマ・片手配置・端末内AIを変更できます。↩で入力へ戻ります。管理画面の「キーボード配列」からも選べます。初期値はQWERTYです。配列やAIを変更すると、表示中の文字を保持して確定します。
+
+GODANは5段3列のローマ字配列です。フリックで数字・記号・濁音などを入力し、母音の右フリックは小書き入力に使います。例は `A→` →「ぁ」、`Y`＋`A→` →「ゃ」、`K`＋`A→` →「きゃ」です。「つ」の後に「大⇔小」で「っ」へ変更できます。記号キーは数字テンキーを開き、フリックで記号や括弧の組を入力します。
+
+GODANの誤字候補は、同じ子音の母音違いと濁点・半濁点の付け忘れを対象にします。端末内AIは前後の文脈で候補を並べ替えます。元の読みは候補を選ぶまで保持します。正しい別の語を意図した場合もあるため、候補と本文を確認して選んでください。英字の原綴り・大文字・全角等の候補は末尾に並びます。GODANではQWERTYのタッチ補正・個人学習を使わず、保存済みの学習データは保持します。
+
+母音・子音の割当てと操作は[GODAN利用ガイド](https://github.com/AoneSenbongi/Meltype-Android/blob/android-1.3.0/docs/ANDROID_GODAN.md)を参照してください。
 
 ### コピーした文を貼り付ける
 
@@ -69,6 +79,14 @@ AIと変換の学習が両方ONの場合、未確定の短いローマ字を手�
 | 削除キーを長押し | 連続削除 |
 | ▤／× | クリップボード履歴を開く／閉じる |
 | 「片手」 | 右寄せ・左寄せ・全幅を切替 |
+| ⚙／↩ | キー領域を設定画面へ切替／入力へ戻る |
+| GODANのかな/英を上フリック | ひらがな・カタカナ・半角カタカナ・全角／半角英数字を選択 |
+
+## 1.3.0の変更点
+
+GODANとQWERTYを1アプリに統合し、白を中心としたキーボード内設定を追加しました。連続する `w` が入力途中で「っ」に変わる問題も修正しています。GODANは小書き・文字種変更・括弧の組・数字と記号のフリック・左右片手表示に対応します。
+
+QWERTYでは、打鍵の休止を見てAIの見直しを始め、確定キーでは表示済みの文字を確定します。明示選択した読み全体と表記を端末内で学習し、同じ読みの候補を文脈で再評価します。学習OFF・学習禁止欄は保護します。精度や速度の改善をすべての入力で保証するものではありません。
 
 ## 1.2.2の変更点
 
@@ -92,11 +110,12 @@ FIDO2キーなどが物理キーボードとして認識される場合でも、
 | 計算結果の候補・語句や英単語の予測・英字の社名やサービス名の予測・入力中の候補 | ON |
 | 丸括弧を全角にする・括弧の確定後に内側へ移動する | ON |
 | かなの後のwを笑いとして残す | ON |
-| 表示どおりに確定する | OFF。確定時も必要な再評価を実行 |
+| 確定キー | QWERTYは表示済みの文字を確定。従来の「表示どおりに確定する」設定は管理画面から削除 |
+| キーボード配列・テーマ | QWERTY・システムに合わせる |
 | 読点・句点 | 「，」「．」 |
 | 通常の空白・片手表示 | 半角・全幅 |
 
-すべての初期値は[初期設定一覧](https://github.com/AoneSenbongi/Meltype-Android/blob/android-1.2.2/docs/ANDROID_DEFAULT_SETTINGS_1_2_0.md)、各設定の使い方は[利用ガイド](https://github.com/AoneSenbongi/Meltype-Android/blob/android-1.2.2/docs/ANDROID_USER_GUIDE.md)を参照してください。配布物にも`DEFAULT_SETTINGS.json`を添付します。
+すべての初期値は[初期設定一覧](https://github.com/AoneSenbongi/Meltype-Android/blob/android-1.3.0/docs/ANDROID_DEFAULT_SETTINGS_1_2_0.md)、各設定の使い方は[利用ガイド](https://github.com/AoneSenbongi/Meltype-Android/blob/android-1.3.0/docs/ANDROID_USER_GUIDE.md)を参照してください。配布物にも`DEFAULT_SETTINGS.json`を添付します。
 
 更新時に保存済みの設定は上書きしません。古い設定ファイルに端末内AIの項目がない場合はOFFのままです。設定ファイルを正常に読めない場合はAIと学習をOFFとして扱います。個人の辞書・学習履歴・クリップボードを初期データとして配布することはありません。
 
@@ -104,28 +123,30 @@ FIDO2キーなどが物理キーボードとして認識される場合でも、
 
 入力・変換・学習・AI処理は端末内で行います。通信はアプリ内更新の確認・ダウンロードと、ONにした更新通知の登録・受信に使用します。更新通知は初期状態OFFで、ONにするとFirebaseへ通知用の端末登録情報・構成情報を送信します。APKのインストールにはAndroid側での許可・確認が必要です。
 
-通常の変換学習では、確定した語句などを端末内に保存する場合があります。個人の誤字学習で保存するのは、訂正前後の短いローマ字と承認回数です。入力文全体や周辺文の編集履歴は保存・送信しません。学習は設定で停止できます。パスワード欄や学習禁止を指定された欄では個人向け処理を制限します。
+通常の変換学習では、確定した語句などを端末内に保存する場合があります。QWERTYの個人の誤字学習では訂正前後の短いローマ字と承認回数、変換選好では明示選択した読み全体・表記・回数を保存します。GODANの操作系列は未確定入力のメモリー内だけで保持し、学習ファイルを作りません。入力文全体や周辺文の編集履歴は保存・送信しません。学習は設定で停止できます。パスワード欄や学習禁止を指定された欄では個人向け処理を制限します。
 
-クリップボード履歴はテキスト最大10件・1時間をメモリー内に保持し、画像・URI・機密指定の項目は取り込みません。保存条件は[SECURITY.md](https://github.com/AoneSenbongi/Meltype-Android/blob/android-1.2.2/SECURITY.md)、個人の誤字学習は[仕様](https://github.com/AoneSenbongi/Meltype-Android/blob/android-1.2.2/docs/ANDROID_PERSONAL_TYPO_LEARNING.md)を参照してください。
+クリップボード履歴はテキスト最大10件・1時間をメモリー内に保持し、画像・URI・機密指定の項目は取り込みません。保存条件は[SECURITY.md](https://github.com/AoneSenbongi/Meltype-Android/blob/android-1.3.0/SECURITY.md)、個人の誤字学習は[仕様](https://github.com/AoneSenbongi/Meltype-Android/blob/android-1.3.0/docs/ANDROID_PERSONAL_TYPO_LEARNING.md)を参照してください。
 
 ## 既知の制限と検証範囲
 
-- 入力途中に表示された訂正が、入力を続けると元に戻る場合があります。意図した訂正先を選べない場合もあります。
+- 入力途中に表示された訂正が、入力を続けると元に戻る場合があります。GODANの文脈順位付けにも誤りがあり、意図した語が先頭にならない場合があります。
 - 誤字の再評価は64打鍵、かな漢字変換へ渡す読みは100文字が上限です。長い未確定入力では、変換品質と速度に制限があります。
-- かな配列のフリック入力、音声入力、クラウド同期、Gboardの辞書・学習履歴との連携、Androidの再変換UI、GitHubタイトル候補には対応していません。
+- かな配列（12キー）のフリック入力、音声入力、クラウド同期、Gboardの辞書・学習履歴との連携、Androidの再変換UI、GitHubタイトル候補には対応していません。
 - 署名済みAPKをA142／Android 16で確認しました。通常版1.1.0からの更新はAndroid 15のx86_64エミュレーターで確認しています。Android 8.x実機と全端末・全アプリでの動作は未検証です。
 
-入力・設定の回帰テスト46群、ソースの検査13件、記号操作の検査3件が通過しています。検証結果は配布物の`VERIFICATION.json`を参照してください。特定条件での検証結果であり、すべての入力の補正精度や表示速度を保証するものではありません。
+統合時の入力・設定の回帰テスト67群と、実機A142での配列切替・設定操作・連続するwを確認しています。公開候補で再実行した検査と、先行候補の結果は区別して記録します。検証結果は配布物の`VERIFICATION.json`を参照してください。特定条件での検証結果であり、すべての入力の補正精度や表示速度を保証するものではありません。
 
 ## 詳しい資料・開発
 
-- [全機能と設定の利用ガイド](https://github.com/AoneSenbongi/Meltype-Android/blob/android-1.2.2/docs/ANDROID_USER_GUIDE.md)
-- [機能の対応一覧](https://github.com/AoneSenbongi/Meltype-Android/blob/android-1.2.2/docs/ANDROID_1_3_0_FEATURES.md)
-- [導入・ビルド・検証手順](https://github.com/AoneSenbongi/Meltype-Android/blob/android-1.2.2/docs/ANDROID_PROTOTYPE.md)
-- [端末内AIの実装](https://github.com/AoneSenbongi/Meltype-Android/blob/android-1.2.2/docs/ANDROID_ZENZ.md)／[タッチ補正の仕様](https://github.com/AoneSenbongi/Meltype-Android/blob/android-1.2.2/docs/ANDROID_TOUCH_CORRECTION.md)
+- [全機能と設定の利用ガイド](https://github.com/AoneSenbongi/Meltype-Android/blob/android-1.3.0/docs/ANDROID_USER_GUIDE.md)
+- [機能の対応一覧](https://github.com/AoneSenbongi/Meltype-Android/blob/android-1.3.0/docs/ANDROID_1_3_0_FEATURES.md)
+- [導入・ビルド・検証手順](https://github.com/AoneSenbongi/Meltype-Android/blob/android-1.3.0/docs/ANDROID_PROTOTYPE.md)
+- [端末内AIの実装](https://github.com/AoneSenbongi/Meltype-Android/blob/android-1.3.0/docs/ANDROID_ZENZ.md)／[タッチ補正の仕様](https://github.com/AoneSenbongi/Meltype-Android/blob/android-1.3.0/docs/ANDROID_TOUCH_CORRECTION.md)
 
 ## 謝辞とライセンス
 
 雪代／Yukishiro氏の[Meltype](https://github.com/yksr-melt/Meltype)と協力者の成果を基にした非公式Android版です。本家Meltype 1.3.0の機能に、OSS版MozcとAndroid向けの操作を組み合わせています。文節編集や計算候補は本家から引き継いだ機能です。
 
-MeltypeとこのForkはGNU GPL v3以降です。[LICENSE](https://github.com/AoneSenbongi/Meltype-Android/blob/android-1.2.2/LICENSE)を参照してください。APKと対応ソース、第三者ライセンス通知を配布し、アプリ内の「ライセンス」からも確認できます。
+GODANの配列・キー生成・かな/英字判定では、midasdf氏の[PR #2](https://github.com/AoneSenbongi/Meltype-Android/pull/2)を参考にしています。補正と状態管理はGODAN用に再設計しました。[謝辞](https://github.com/AoneSenbongi/Meltype-Android/blob/android-1.3.0/ACKNOWLEDGMENTS.md)も参照してください。
+
+MeltypeとこのForkはGNU GPL v3以降です。[LICENSE](https://github.com/AoneSenbongi/Meltype-Android/blob/android-1.3.0/LICENSE)を参照してください。APKと対応ソース、第三者ライセンス通知を配布し、アプリ内の「ライセンス」からも確認できます。

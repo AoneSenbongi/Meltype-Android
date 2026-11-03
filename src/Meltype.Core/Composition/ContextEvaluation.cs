@@ -4,12 +4,19 @@ using System.Text.Json;
 namespace Meltype.Composition;
 
 /// <summary>A conversion target and its context. Candidates preserve English and protected spans.</summary>
+public sealed record ReadingCandidate(string Reading, string Text, double EditCost = 0);
+
 public sealed record ContextRequest(string Reading, string Left, string Right, IReadOnlyList<string> Candidates,
-    bool RomanTypo = false, ModelNumberBoundary? ModelBoundary = null, bool KanaConversion = false);
+    bool RomanTypo = false, ModelNumberBoundary? ModelBoundary = null, bool KanaConversion = false, bool ReconvertAccepted = false, bool GodanRanking = false, IReadOnlyList<ReadingCandidate>? ReadingCandidates = null);
 
 public interface IContextEvaluator
 {
     Task<string?> EvaluateAsync(ContextRequest request, CancellationToken cancellation);
+}
+
+public interface IContextScorer
+{
+    Task<IReadOnlyList<double>?> ScoreAsync(ContextRequest request, IReadOnlyList<string> candidates, CancellationToken cancellation);
 }
 
 /// <summary>Owner-thread state machine. Workers never touch the controller or the application's document.</summary>
@@ -75,6 +82,12 @@ public static class ZenzCandidateRules
 {
     public static bool AllowsCandidate(ContextRequest request, string candidate)
     {
+        if (request.GodanRanking)
+            return !request.RomanTypo && !request.KanaConversion && request.ModelBoundary is null &&
+                request.Reading.Length is >= 2 and <= 32 && request.Reading.All(c => c is >= 'ぁ' and <= 'ゖ' or 'ー') &&
+                (request.Left.Length > 0 || request.Right.Length > 0) && request.Candidates.Count is >= 2 and <= 64 &&
+                request.Candidates.Contains(candidate, StringComparer.Ordinal) &&
+                PreservesLiteralText(request.Candidates[0], candidate);
         if (request.ModelBoundary is { } boundary)
         {
             if (request.KanaConversion || request.RomanTypo || request.Reading.Length != 0 || !boundary.IsValid()) return false;

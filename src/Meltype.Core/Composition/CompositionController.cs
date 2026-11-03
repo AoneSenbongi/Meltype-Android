@@ -104,6 +104,7 @@ public sealed record ReconversionSelection(string Text, string Reading);
 /// <summary>CompositionController の設定と、外の判定器へのつなぎ。</summary>
 public sealed record CompositionOptions
 {
+    public bool DeleteKanaCharacter { get; init; }
     public IContextEvaluator? ContextEvaluator { get; init; }
     public int ContextDebounceMs { get; init; } = 180;
     public bool ContextOnClauseChange { get; init; }
@@ -111,6 +112,8 @@ public sealed record CompositionOptions
     public bool ContextKanaConversion { get; init; }
     public bool RuleBasedRomanReview { get; init; }
     public bool CoherentRomanReview { get; init; }
+    public bool ReviewAtTypingPause { get; init; }
+    public Func<ConversionLearningSample, bool>? ConversionLearning { get; init; }
     public Func<string, bool>? KnownEnglishForTypoReview { get; init; }
     public Func<string, RomajiFix?>? LearnedRomajiFix { get; init; }
     public Func<string, IReadOnlyList<string>>? TouchRomajiAlternatives { get; init; }
@@ -153,6 +156,12 @@ public sealed record CompositionOptions
     /// 候補を切り替え始めたときだけ呼ぶ。null なら補助辞書の候補だけ。
     /// </summary>
     public Func<string, IReadOnlyList<string>>? MoreCandidates { get; init; }
+
+    /// <summary>明示変換時だけ、入力どおりの上位候補の後ろへ追加する別読みの候補。自動選択しない。</summary>
+    public Func<string, IReadOnlyList<ReadingCandidate>>? CorrectionCandidates { get; init; }
+
+    /// <summary>明示変換の末尾に、元の打鍵の英字表記を大文字/先頭大文字・全角も含めて並べる。</summary>
+    public bool AlphanumericVariantsAtEnd { get; init; }
 
     /// <summary>英訳の候補 (複雑な → complex)。null なら出さない。</summary>
     public TranslationDictionary? Translations { get; init; }
@@ -361,6 +370,8 @@ public sealed partial class CompositionController
         public string Reading { get; set; } = reading;
         public bool IsEnglish { get; } = isEnglish;
         public List<string> Candidates { get; set; } = candidates;
+        public IReadOnlyList<ReadingCandidate> Corrections { get; set; } = [];
+        public IReadOnlyList<string> NormalCandidates { get; set; } = [];
         public int Index { get; set; }
         public string Text => Candidates[Index];
 
@@ -498,7 +509,7 @@ public sealed partial class CompositionController
         var index = clauses.Count - 1;
         if (index < 0) return view;
         var selected = clauses[index];
-        Expand(selected);
+        Expand(selected, corrections: false);
         return view with { Candidates = selected.Candidates, SelectedIndex = selected.Index,
             Clauses = clauses.Select(c => c.Text).ToList(), SelectedClause = index };
     }
@@ -598,6 +609,51 @@ public sealed partial class CompositionController
 
     public string RawInput => _text.Raw;
 
+    public ContextRequest? CandidateRankingRequest
+    {
+        get
+        {
+            if (!_converting || _selectedClause < 0 || _selectedClause >= _clauses.Count || _modeByKey || IsProtectedInput) return null;
+            var clause = _clauses[_selectedClause];
+            if (clause.IsEnglish || clause.Changed || clause.Reading.Length is < 2 or > 32 ||
+                clause.Reading.Any(c => c is not (>= 'ぁ' and <= 'ゖ' or 'ー'))) return null;
+            var left = (_precedingText ?? "") + string.Concat(_clauses.Take(_selectedClause).Select(c => c.Text));
+            var right = string.Concat(_clauses.Skip(_selectedClause + 1).Select(c => c.Text)) + (_followingText ?? "");
+            if (left.Length == 0 && right.Length == 0) return null;
+            bool Surface(string c) => c.Length is > 0 and <= 64 && !c.Any(char.IsControl) &&
+                    c != KanaChars.ToKatakana(clause.Reading) &&
+                    c.Any(ch => KanaChars.IsKanji(ch) || KanaChars.IsKatakana(ch)) &&
+                    ZenzCandidateRules.PreservesLiteralText(clause.Text,c);
+            var candidates = clause.NormalCandidates.Where(Surface).Take(8)
+                .Concat(clause.Corrections.Select(a => a.Text).Where(Surface)).Distinct().Take(32).ToArray();
+            var pairs = candidates.Where(c => clause.NormalCandidates.Contains(c))
+                .Select(c => new ReadingCandidate(clause.Reading,c))
+                .Concat(clause.Corrections.Where(a => candidates.Contains(a.Text))).Distinct().ToArray();
+            // Retain at least one provenance for EVERY displayed comparison
+            // candidate, even when many alternate readings share one surface.
+            var groups = pairs.GroupBy(c=>c.Text).ToArray();
+            pairs = groups.Select(g=>g.First()).Concat(groups.SelectMany(g=>g.Skip(1))).Take(64).ToArray();
+            return candidates.Length < 2 ? null : new(clause.Reading,left[^Math.Min(64,left.Length)..],
+                right[..Math.Min(32,right.Length)],candidates,GodanRanking:true,
+                ReadingCandidates: pairs);
+        }
+    }
+
+    public bool PrioritizeCandidate(string preferred)
+    {
+        if (CandidateRankingRequest is not { } request || !request.Candidates.Contains(preferred)) return false;
+        var clause = _clauses[_selectedClause];
+        if (clause.Candidates[0] == preferred) return false;
+        var current = clause.Text;
+        // Older views can still be rendering on the UI thread. Keep their list immutable.
+        clause.Candidates = new[] {preferred}.Concat(clause.Candidates.Where(c=>c!=preferred)).ToList();
+        clause.Index = clause.Candidates.IndexOf(current);
+        UpdateView();
+        return true;
+    }
+    public string InputReading => string.Concat(_text.Units.Select(unit => unit.Kana)) + _text.Pending;
+    public string PendingInput => _text.Pending;
+
     /// <summary>自動表示が英語で終わるとき、その表示を保持して確定する。Androidの明示的な確定に使う。</summary>
     public bool CommitVisibleEnglish(string suffix = "")
     {
@@ -617,7 +673,7 @@ public sealed partial class CompositionController
         var remaining = _clauses.Skip(_selectedClause + 1).ToList();
         var remainingRaw = string.Concat(remaining.Select(c => c.IsEnglish ? c.Reading : c.Raw ?? c.Reading));
         _clauses = prefix;
-        Learn();
+        Learn(complete: remaining.Count == 0);
         var committed = _candidateCommitText ?? string.Concat(prefix.Select(c => c.Text));
         _candidateCommitText = null;
         CommitText(committed, prefix.All(c => c.IsEnglish),
@@ -936,7 +992,7 @@ public sealed partial class CompositionController
                 }
                 return;
             case VirtualKeys.Back:
-                _text.RemoveLast();
+                _text.RemoveLast(_options.DeleteKanaCharacter);
                 return;
             case 0x2E /* Delete */ when _predictionIndex >= 0 && _predictionIndex < _predictions.Count && _options.Predictor?.Phrases is { } phrases:
                 // 予測の候補を選んでいる間の Delete: その語句を学習から消す (issue #349)
@@ -1537,6 +1593,33 @@ public sealed partial class CompositionController
         else if (vk == VirtualKeys.Up) NextCandidate(-1);
     }
 
+    /// <summary>大⇔小キー: 直前のかなに濁点 (handakuten=false) / 半濁点 (true) を付ける。</summary>
+    public bool ApplyDakuten(bool handakuten)
+    {
+        if (_text.IsAlphanumeric || !_text.TryAppendDakuten(handakuten)) return false;
+        _converting = false;
+        UpdateView();
+        return true;
+    }
+
+    /// <summary>大⇔小キーのタップ: 小書き/通常を優先し、対象外は清音/濁音/半濁音を切り替える。</summary>
+    public bool CycleKanaVariant()
+    {
+        if (_text.IsAlphanumeric || !_text.CycleKanaVariant()) return false;
+        _converting = false;
+        UpdateView();
+        return true;
+    }
+
+    /// <summary>大⇔小キー: 直前のかなを小書き/通常に切り替える。</summary>
+    public bool ToggleSmallLast()
+    {
+        if (_text.IsAlphanumeric || !_text.ToggleSmallLast()) return false;
+        _converting = false;
+        UpdateView();
+        return true;
+    }
+
     /// <summary>Androidのカタカナ表示を解除し、入力を保持して自動判別へ戻す。</summary>
     public void RestoreAutomaticMode()
     {
@@ -1723,26 +1806,8 @@ public sealed partial class CompositionController
                 _text.Raw.Length == original.Length + 1 && _text.Raw[^1] is ',' or '.' or '，' or '。' or '、') &&
             _detector.Romaji.ConvertLenient(original, true) != corrected)
         {
-            var repaired = ConvertJapanese(corrected);
             var result = _romanResult!;
-            var failed = new HashSet<(int, int)>();
-            bool Align(int index, int offset)
-            {
-                if (index == repaired.Count) return offset == result.Length;
-                if (!failed.Add((index, offset))) return false;
-                var clause = repaired[index];
-                Expand(clause);
-                for (var choice = 0; choice < clause.Candidates.Count; choice++)
-                {
-                    var text = clause.Candidates[choice];
-                    if (text.Length == 0 || !result.AsSpan(offset).StartsWith(text, StringComparison.Ordinal)) continue;
-                    if (!Align(index + 1, offset + text.Length)) continue;
-                    clause.Index = choice;
-                    return true;
-                }
-                return false;
-            }
-            if (Align(0, 0))
+            if (AlignRomanCorrection(corrected, result) is { } repaired)
             {
                 var offset = 0;
                 foreach (var clause in repaired)
@@ -2504,15 +2569,32 @@ public sealed partial class CompositionController
     /// 変換中に文節を選んだときに、変換エンジンの候補の一覧 (はし → 橋 端 箸 …) を 2 番目以降に足す。
     /// 打つたびには呼ばない (時間がかかることがあるため。ライブ変換では呼ばない)。今選んでいる候補はそのまま選んだ状態にする。
     /// </summary>
-    private void Expand(Clause clause)
+    private void Expand(Clause clause, bool corrections = true)
     {
         clause.Expanded = true;
+        clause.Corrections = [];
         if (_options.MoreCandidates is not { } more) return;
         var current = clause.Text;
         var merged = new List<string> { clause.Candidates[0] };
-        foreach (var candidate in more(clause.Reading).Select(c => NormalizeHalfWidth(c, clause.Reading)).Concat(clause.Candidates.Skip(1)))
+        foreach (var candidate in more(clause.Reading).Select(c => NormalizeHalfWidth(c, clause.Reading))
+            .Concat(clause.Candidates.Skip(1)))
         {
             if (!merged.Contains(candidate)) merged.Add(candidate);
+        }
+        clause.NormalCandidates = merged.ToArray();
+        if (corrections && _options.CorrectionCandidates?.Invoke(clause.Reading) is { Count: > 0 } alternatives)
+        {
+            clause.Corrections = alternatives;
+            merged = merged.Take(8).Concat(merged.Where(c => c == clause.Reading))
+                .Concat(alternatives.Select(a => a.Text)).Concat(merged.Skip(8)).Distinct().ToList();
+        }
+        if (corrections && _options.AlphanumericVariantsAtEnd && clause.Raw is { Length: > 0 } raw &&
+            raw.Any(char.IsAsciiLetter) && raw.All(c => c is >= ' ' and <= '~'))
+        {
+            var letters = new[] { LetterCase.AsTyped, LetterCase.Upper, LetterCase.Capitalized }
+                .Select(c => CompositionText.ApplyCase(raw,c)).Distinct().ToArray();
+            var variants = letters.Concat(letters.Select(CompositionText.ToFullWidth)).Distinct().ToArray();
+            merged = merged.Where(c => !variants.Contains(c)).Concat(variants).ToList();
         }
         clause.Candidates = merged;
         clause.Index = Math.Max(0, merged.IndexOf(current));
@@ -2894,7 +2976,7 @@ public sealed partial class CompositionController
     }
 
     /// <summary>選び直した文節を学習する (次に同じ読みを変換したとき最初の候補にする)。</summary>
-    private void Learn()
+    private void Learn(bool complete = true)
     {
         if (!_options.LearningEnabled()) return;
         // 設定「ユーザー学習を使う」が OFF なら、新しく覚えない (issue #277)
@@ -2914,7 +2996,7 @@ public sealed partial class CompositionController
         {
             _options.TranslationHistory?.Remember(clause.Reading, clause.Text);
         }
-        LearnConversion();
+        LearnConversion(complete);
         if (_options.History is not { } history) return;
         // 1 文字の読み (き → 記) を覚えると、関係ない変換 (き + ごうとう) まで巻き込むので 2 文字以上だけ。
         // ただし数字・記号の 1 文字 (1 → ①、( → （) は、かなの途中に巻き込まれないので覚える (issue #672)。
@@ -2934,9 +3016,12 @@ public sealed partial class CompositionController
     /// 変換エンジン (Mozc) にも、確定した文節を覚えさせる。英語の文節・打ったままの英字で区切った、日本語の文節のまとまりごとに。
     /// 変換エンジンとのやり取りで入力を待たせないよう、裏で行う。
     /// </summary>
-    private void LearnConversion()
+    private void LearnConversion(bool complete)
     {
         if (!_options.LearningEnabled()) return;
+        if (_options.ConversionLearning?.Invoke(new(
+            _clauses.Select(c => new ConversionClause(c.Reading, c.Text)).ToArray(),
+            _clauses.Any(c => c.Changed), complete)) == true) return;
         if (_converter is not ILearningConverter learner) return;
         var context = ConversionContext();
         var run = new List<ConversionClause>();
@@ -3071,7 +3156,7 @@ public sealed partial class CompositionController
 
     private void UpdateView()
     {
-        if (_romanEvaluation is not null || _options.RuleBasedRomanReview) RequestRomanEvaluation(_text.Display(false, _options.LiveConversion() ? LiveConvert : null));
+        if (!_options.ReviewAtTypingPause && (_romanEvaluation is not null || _options.RuleBasedRomanReview)) RequestRomanEvaluation(_text.Display(false, _options.LiveConversion() ? LiveConvert : null));
         if (_text.IsEmpty)
         {
             // 英数状態の判定中は何も表示しない (英語ならそのまま出るだけ)。

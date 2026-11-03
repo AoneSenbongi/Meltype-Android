@@ -6,6 +6,8 @@ namespace Meltype.Composition;
 /// <summary>文節 1 つ分の変換結果。Reading はその文節の読み (ひらがな)。</summary>
 public sealed record ConversionClause(string Reading, string Text);
 
+public sealed record ConversionLearningSample(IReadOnlyList<ConversionClause> Clauses, bool ExplicitChoice, bool Complete);
+
 /// <summary>
 /// ひらがな → 漢字かな混じりの変換。Meltype 自身は変換の辞書を持たず、OS や外部の変換エンジンを借りる
 /// (Windows: Microsoft IME、Mac / Linux: Mozc など)。

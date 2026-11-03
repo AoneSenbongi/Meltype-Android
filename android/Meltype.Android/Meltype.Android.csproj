@@ -5,8 +5,8 @@
     <OutputType>Exe</OutputType>
     <ApplicationId>jp.aonesenbongi.meltype</ApplicationId>
     <ApplicationTitle>Meltype</ApplicationTitle>
-    <ApplicationVersion>34</ApplicationVersion>
-    <ApplicationDisplayVersion>1.2.2</ApplicationDisplayVersion>
+    <ApplicationVersion>39</ApplicationVersion>
+    <ApplicationDisplayVersion>1.3.0</ApplicationDisplayVersion>
     <RuntimeIdentifiers>android-arm64;android-x64</RuntimeIdentifiers>
     <AndroidPackageFormats>apk</AndroidPackageFormats>
     <AndroidLinkMode>None</AndroidLinkMode>
@@ -15,6 +15,9 @@
     <AndroidNeedsInternetPermission>true</AndroidNeedsInternetPermission>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(TypingTimingDiagnostics)' == 'true'">
+    <DefineConstants>$(DefineConstants);TYPING_TIMING_DIAGNOSTICS</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Meltype.Android.Core/Meltype.Android.Core.csproj" />

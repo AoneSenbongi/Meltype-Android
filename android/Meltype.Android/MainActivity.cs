@@ -22,6 +22,8 @@ public sealed class MainActivity : Activity
 {
     private TextView? _setupStatus;
     private Action? _refreshPreferences;
+    private ISharedPreferences? _layoutPreferences;
+    private ISharedPreferencesOnSharedPreferenceChangeListener? _layoutListener;
     private TextView? _dictionaryStatus;
     private Switch? _updateNotifications;
     private bool _refreshingNotifications;
@@ -59,6 +61,24 @@ public sealed class MainActivity : Activity
         var setup = new LinearLayout(this) { BaselineAligned = false }; layout.AddView(setup);
         Add("有効にする", () => StartActivity(new Intent(Settings.ActionInputMethodSettings)), setup);
         Add("キーボードを選ぶ", () => ((InputMethodManager)GetSystemService(InputMethodService)!).ShowInputMethodPicker(), setup);
+        var layoutPreferences = GetSharedPreferences("keyboard-layout", FileCreationMode.Private)!;
+        _layoutPreferences = layoutPreferences;
+        var layoutRow = new LinearLayout(this); layoutRow.SetGravity(GravityFlags.CenterVertical);
+        layoutRow.AddView(Label("キーボード配列", 14, MobileStyle.Ink), new LinearLayout.LayoutParams(0,-2,1));
+        var layoutChoice = new Spinner(this) { ContentDescription = "キーボード配列" };
+        var layoutAdapter = new ArrayAdapter<string>(this,global::Android.Resource.Layout.SimpleSpinnerItem,new[]{"QWERTY","GODAN"});
+        layoutAdapter.SetDropDownViewResource(global::Android.Resource.Layout.SimpleSpinnerDropDownItem);
+        layoutChoice.Adapter = layoutAdapter;
+        var selectedLayout = layoutPreferences.GetInt("layout-mode",0)==1 ? 1 : 0;
+        layoutChoice.SetSelection(selectedLayout);
+        layoutChoice.ItemSelected += (_,e) =>
+        {
+            if(e.Position==selectedLayout)return;
+            if(layoutPreferences.Edit()!.PutInt("layout-mode",e.Position)!.Commit())
+            { selectedLayout=e.Position; Recreate(); }
+            else Toast.MakeText(this,"配列を保存できません。",ToastLength.Short)!.Show();
+        };
+        layoutRow.AddView(layoutChoice,new LinearLayout.LayoutParams(-2,Dp(48)));layout.AddView(layoutRow);
         Add("アプリを更新", ShowUpdate);
         Add("単語登録・辞書の取り込み", ShowDictionary);
         var themeRow = new LinearLayout(this);
@@ -127,6 +147,7 @@ public sealed class MainActivity : Activity
         void SaveError() => Toast.MakeText(this, "設定を保存できません。空き容量を確認してください。", ToastLength.Long)!.Show();
         var learning = new Switch(this) { Text = "変換の学習", TextSize = 14 };
         learning.SetTextColor(MobileStyle.Ink);
+        learning.Enabled = selectedLayout == 0;
         layout.AddView(learning, new LinearLayout.LayoutParams(-1, Dp(56)) { TopMargin = Dp(8) });
         var learningStatus = Label("既存の辞書・履歴は保持します。", 12, MobileStyle.Muted); layout.AddView(learningStatus);
         var featureSwitches = new List<(Switch Control, InputFeatureSetting Feature)>();
@@ -137,10 +158,17 @@ public sealed class MainActivity : Activity
             try
             {
                 var settings = preferences.Current;
+                selectedLayout = layoutPreferences.GetInt("layout-mode", 0) == 1 ? 1 : 0;
+                if (layoutChoice.SelectedItemPosition != selectedLayout) layoutChoice.SetSelection(selectedLayout);
+                learning.Enabled = selectedLayout == 0;
                 comma.SetSelection(Array.IndexOf(commas, settings.Comma));
                 period.SetSelection(Array.IndexOf(periods, settings.Period));
-                learning.Checked = settings.LearningEnabled;
-                foreach (var (control, feature) in featureSwitches) control.Checked = feature.Read(settings);
+                learning.Checked = selectedLayout == 0 && settings.LearningEnabled;
+                foreach (var (control, feature) in featureSwitches)
+                {
+                    if (feature.Key == "ContextualLearning") control.Enabled = selectedLayout == 0;
+                    control.Checked = (selectedLayout == 0 || feature.Key != "ContextualLearning") && feature.Read(settings);
+                }
             }
             finally { refreshing = false; }
         }
@@ -155,10 +183,12 @@ public sealed class MainActivity : Activity
             RefreshPreferences();
         };
         _refreshPreferences = RefreshPreferences;
+        _layoutListener = new LayoutPreferenceListener(() => RunOnUiThread(RefreshPreferences));
+        layoutPreferences.RegisterOnSharedPreferenceChangeListener(_layoutListener);
         layout.AddView(Label("入力設定", 18, MobileStyle.Ink));
         layout.AddView(Label("変更後はキーボードを開き直してください。自動・カナキーの上フリックで文字種、123キーの長押しで追加記号を選べます。予測候補は長押しで学習から削除します。", 12, MobileStyle.Muted));
         string? section = null;
-        foreach (var feature in InputFeatureSettings.All)
+        foreach (var feature in InputFeatureSettings.All.Where(f => f.Key != "EnterCommitsAsShown"))
         {
             if (section != feature.Section)
             {
@@ -168,6 +198,7 @@ public sealed class MainActivity : Activity
             var control = new Switch(this) { Text = feature.Title, TextSize = 14, ContentDescription = "設定 " + feature.Key };
             control.SetTextColor(MobileStyle.Ink);
             featureSwitches.Add((control, feature));
+                if (feature.Key == "ContextualLearning") control.Enabled = selectedLayout == 0;
             layout.AddView(control, new LinearLayout.LayoutParams(-1, -2) { TopMargin = Dp(6), BottomMargin = Dp(6) });
             control.CheckedChange += (_,e) =>
             {
@@ -204,6 +235,7 @@ public sealed class MainActivity : Activity
         editor.FocusChange += (_, e) => { if (e.HasFocus) page.PostDelayed(ScrollEditor, 200); };
         frame.SetOnApplyWindowInsetsListener(new SetupInsets(Dp(12), ScrollEditor));
         SetContentView(frame); frame.RequestApplyInsets();
+        if (Intent?.GetBooleanExtra("semanticselftest", false) == true) ZenzDeviceSelfTest.StartSemantic(this);
         if (Intent?.GetBooleanExtra("zenzselftest", false) == true) ZenzDeviceSelfTest.Start(this);
         if (Intent?.GetBooleanExtra("zenzfastselftest", false) == true) FastZenzSelfTest.Start(this);
         else if (Intent?.GetBooleanExtra("selftest", false) == true) RunSelfTest(editor);
@@ -274,6 +306,17 @@ public sealed class MainActivity : Activity
     private TextView Label(string text, int size, Color color)
     {
         var label = new TextView(this) { Text = text, TextSize = size }; label.SetTextColor(color); return label;
+    }
+    protected override void OnDestroy()
+    {
+        if (_layoutListener != null) _layoutPreferences?.UnregisterOnSharedPreferenceChangeListener(_layoutListener);
+        _layoutListener?.Dispose(); _layoutListener = null;
+        base.OnDestroy();
+    }
+    private sealed class LayoutPreferenceListener(Action changed) : Java.Lang.Object, ISharedPreferencesOnSharedPreferenceChangeListener
+    {
+        public void OnSharedPreferenceChanged(ISharedPreferences? preferences, string? key)
+        { if (key == "layout-mode") changed(); }
     }
     protected override void OnResume()
     {

@@ -6,7 +6,11 @@ namespace Meltype.Mobile;
 public sealed partial class KeyboardService
 {
     private CachedContextEvaluator? _zenzEvaluator;
-    private bool _zenzPollScheduled;
+    private Java.Lang.Runnable? _zenzPoll;
+    private long _zenzPollDue;
+#if TYPING_TIMING_DIAGNOSTICS
+    private bool _jobIsZenzPoll;
+#endif
     private IContextEvaluator? ContextEvaluatorForEditor(bool allowLearning)
     {
         _zenzEvaluator?.ClearCaches();
@@ -26,16 +30,35 @@ public sealed partial class KeyboardService
     }
     private void ScheduleZenzPoll()
     {
-        if (_zenzPollScheduled || _session?.ContextEvaluationPending != true || _worker is null) return;
-        _zenzPollScheduled = true;
-        var generation = Volatile.Read(ref _generation);
-        _worker.PostDelayed(() =>
+        if (_worker is null) return;
+        var now = Environment.TickCount64;
+        var delay = _session?.ContextPollDelay(now);
+        if (delay is null)
         {
-            _zenzPollScheduled = false;
+            if (_zenzPoll is not null) _worker.RemoveCallbacks(_zenzPoll);
+            _zenzPoll = null; return;
+        }
+        var due = now + delay.Value;
+        if (_zenzPoll is not null && _zenzPollDue <= due) return;
+        if (_zenzPoll is not null) _worker.RemoveCallbacks(_zenzPoll);
+        _zenzPollDue = due;
+        var generation = Volatile.Read(ref _generation);
+        _zenzPoll = new Java.Lang.Runnable(() =>
+        {
+            _zenzPoll = null;
             if (generation != Volatile.Read(ref _generation)) { ScheduleZenzPoll(); return; }
             _jobGeneration = generation;
-            _session?.PollContextEvaluation(Environment.TickCount64);
+#if TYPING_TIMING_DIAGNOSTICS
+            _jobIsZenzPoll = true;
+            try { if (_session?.PollContextEvaluation(Environment.TickCount64) == true)
+                global::Android.Util.Log.Info("MeltypeGodanZenz", "Candidate priority updated"); }
+            finally { _jobIsZenzPoll = false; }
+#else
+            if (_session?.PollContextEvaluation(Environment.TickCount64) == true)
+                global::Android.Util.Log.Info("MeltypeGodanZenz", "Candidate priority updated");
+#endif
             ScheduleZenzPoll();
-        }, 8);
+        });
+        _worker.PostDelayed(_zenzPoll, delay.Value);
     }
 }

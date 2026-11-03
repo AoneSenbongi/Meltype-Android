@@ -236,7 +236,10 @@ public sealed partial class CompositionController
                 if(_romanNeedsConversion && result!=_romanBaseline && _romanCorrectedReading is { } reading)
                 {
                     _romanNeedsConversion=false;
-                    _romanRequest=new(reading,_precedingText??"",RomanTail+(_followingText??""),[result],KanaConversion:true);
+                    var reconvert = _options.CoherentRomanReview && _romanCorrectedRaw is not null &&
+                        _converter.ConvertClauses(reading, _precedingText) is { Count: > 1 };
+                    _romanRequest=new(reading,_precedingText??"",RomanTail+(_followingText??""),[result],KanaConversion:true,
+                        ReconvertAccepted:reconvert);
                     _romanDue=nowMs;_romanKanaPhase=true;
                     UpdateView();PollContextEvaluation(nowMs);return;
                 }
@@ -248,6 +251,8 @@ public sealed partial class CompositionController
 
     private bool CanAlignNeuralResult(string reading,string result)
     {
+        if (_options.CoherentRomanReview && _romanCorrectedRaw is not null && _romanCorrectedReading == reading)
+            return AlignRomanCorrection(reading, result) is not null;
         var clauses=_converter.ConvertClauses(reading,_precedingText);
         if(clauses is not {Count:>0})return false;
         var lists=clauses.Select(c=>JapaneseCandidates(c.Reading,c.Text)
@@ -260,6 +265,41 @@ public sealed partial class CompositionController
             return lists[clause].Any(c=>c.Length>0 && result.AsSpan(at).StartsWith(c,StringComparison.Ordinal) && Match(clause+1,at+c.Length));
         }
         return Match(0,0);
+    }
+
+    // A repaired word may still be split by the engine (ば|愛). Validate and rebuild
+    // against candidates for adjacent readings as well, never against invented surfaces.
+    private List<Clause>? AlignRomanCorrection(string reading, string result)
+    {
+        var clauses = ConvertJapanese(reading);
+        var spans = new Dictionary<(int, int), Clause>();
+        var failed = new HashSet<(int, int)>();
+        var aligned = new List<Clause>();
+        bool Match(int index, int offset)
+        {
+            if (index == clauses.Count) return offset == result.Length;
+            if (!failed.Add((index, offset))) return false;
+            for (var end = index + 1; end <= clauses.Count; end++)
+            {
+                if (!spans.TryGetValue((index, end), out var clause))
+                {
+                    var joined = string.Concat(clauses.Skip(index).Take(end - index).Select(c => c.Reading));
+                    clause = end == index + 1 ? clauses[index] : new Clause(joined, false, JapaneseCandidates(joined, null));
+                    Expand(clause);
+                    spans[(index, end)] = clause;
+                }
+                for (var choice = 0; choice < clause.Candidates.Count; choice++)
+                {
+                    var text = clause.Candidates[choice];
+                    if (text.Length == 0 || !result.AsSpan(offset).StartsWith(text, StringComparison.Ordinal)) continue;
+                    aligned.Add(clause);
+                    if (Match(end, offset + text.Length)) { clause.Index = choice; return true; }
+                    aligned.RemoveAt(aligned.Count - 1);
+                }
+            }
+            return false;
+        }
+        return Match(0, 0) ? aligned : null;
     }
 
     // Match corrected reading boundaries to original keystrokes without altering the input units.
@@ -299,12 +339,38 @@ public sealed partial class CompositionController
 
     public bool TryCommitRomanTypo(string suffix)
     {
+        if (_options.ReviewAtTypingPause) return false;
         if (!RequestRomanEvaluation(_text.Display(false, _options.LiveConversion() ? LiveConvert : null), final: true)) return false;
         if (_modelBoundaryPrefix is not null) return false;
         _romanCommitSuffix = suffix;
         if (_options.RuleBasedRomanReview) FinishRomanCommit(useResult: true);
         else PollContextEvaluation(Environment.TickCount64 + _options.ContextDebounceMs);
         return true;
+    }
+
+    public void CancelContextReview(bool preserveResult = false)
+    {
+        if (!preserveResult) { ResetRomanEvaluation(); return; }
+        _romanEvaluation?.Reset(); _romanRequest = null; _romanCommitSuffix = null; _romanDeadline = 0;
+    }
+
+    public void ReviewTypingPause(long now)
+    {
+        if (_text.IsEmpty || _converting || _text.Pending.Length > 0) return;
+        var shown = _text.Display(false, _options.LiveConversion() ? LiveConvert : null);
+        if (_text.Raw[^1] is ',' or '.' or '，' or '。' or '、') ReviewInputBoundary();
+        else if (RequestRomanEvaluation(shown, final: true)) PollContextEvaluation(now);
+    }
+
+    public void CommitDisplayed(string text)
+    {
+        if (_text.IsEmpty) return;
+        var raw = _text.Raw;
+        var english = _text.IsAlphanumericAt(final: false);
+        if (_converting) Learn();
+        ResetRomanEvaluation();
+        CommitText(text, english, raw, chosen: true, preserveText: true);
+        UpdateView();
     }
 
     private void FinishRomanCommit(bool useResult)

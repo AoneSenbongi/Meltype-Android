@@ -3,7 +3,7 @@ using System.Text.Json;
 using Meltype.Composition;
 namespace Meltype.AndroidCore;
 
-public sealed class CachedContextEvaluator(IContextEvaluator inner) : IContextEvaluator, IDisposable
+public sealed class CachedContextEvaluator(IContextEvaluator inner) : IContextEvaluator, IContextScorer, IDisposable
 {
     private readonly object gate = new();
     private readonly Dictionary<string, string> results = [];
@@ -19,7 +19,7 @@ public sealed class CachedContextEvaluator(IContextEvaluator inner) : IContextEv
             if (disposed || cancellation.IsCancellationRequested) return null;
             version = generation;
             if (results.TryGetValue(key, out var cached)) return cached;
-            if (request.KanaConversion && request.Candidates.Count == 1 &&
+            if (request.KanaConversion && !request.ReconvertAccepted && request.Candidates.Count == 1 &&
                 TryAccepted(request, out var selected) && request.Candidates[0] == selected &&
                 ZenzCandidateRules.AllowsCandidate(request, selected)) return selected;
         }
@@ -32,7 +32,7 @@ public sealed class CachedContextEvaluator(IContextEvaluator inner) : IContextEv
             {
                 if (results.Count >= 64) results.Clear();
                 results[key] = result;
-                if (!request.KanaConversion && request.ModelBoundary is null && result != request.Candidates[0] &&
+                if (!request.GodanRanking && !request.KanaConversion && request.ModelBoundary is null && result != request.Candidates[0] &&
                     (result != request.Reading || !request.Candidates.Skip(1).Any(c => c != result)))
                 {
                     if (accepted.Count >= 64) accepted.Clear();
@@ -49,6 +49,8 @@ public sealed class CachedContextEvaluator(IContextEvaluator inner) : IContextEv
             accepted.TryGetValue((request.Reading, request.Left, request.Right[1..]), out selected!);
     }
     public void ClearCaches() { lock (gate) { generation++; results.Clear(); accepted.Clear(); } }
+    public Task<IReadOnlyList<double>?> ScoreAsync(ContextRequest request, IReadOnlyList<string> candidates, CancellationToken cancellation) =>
+        inner is IContextScorer scorer ? scorer.ScoreAsync(request, candidates, cancellation) : Task.FromResult<IReadOnlyList<double>?>(null);
     public void Dispose()
     {
         lock (gate) { if (disposed) return; disposed = true; generation++; results.Clear(); accepted.Clear(); }

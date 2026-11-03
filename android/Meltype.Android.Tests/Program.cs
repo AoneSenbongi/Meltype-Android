@@ -2,6 +2,14 @@
 using Meltype.AndroidCore;
 using Meltype.Composition;
 
+if (args is ["--unified"]) { UnifiedKeyboardTests.Run(); return; }
+if (args is ["--godan-zenz-native", var gm, var gr, var gp]) { GodanZenzTests.RunNative(gm,gr,gp); return; }
+if (args is ["--semantic-native", var semanticModel, var semanticRuntime])
+{
+    SemanticLearningTests.RunNative(semanticModel, semanticRuntime);
+    return;
+}
+
 if (args is ["--zenz-boundary-local", var endpoint])
 {
     ModelBoundaryTests.RunLocalModel(endpoint);
@@ -38,6 +46,10 @@ ReleaseDefaultsTests.Run();
 MozcReuseTests.Run();
 KeyEventInputTests.Run();
 RuleBasedCorrectionTests.WholeWordAfterPrefix();
+CorrectedWordBoundaryTests.Run();
+SemanticLearningTests.Run();
+TypingPauseTests.Run();
+TypingTimingTests.Run();
 RuleBasedCorrectionTests.Run();
 TouchCorrectionTests.Run();
 NeuralConversionTests.Run();
@@ -280,6 +292,11 @@ Type("kyouha"); session.SentencePunctuation("前の文です"); session.Commit()
 session.Reset(); document = "";
 session.SentencePunctuation("我々は宇宙人だ．"); session.Commit(); Equal("，", document);
 Console.WriteLine("PASS: confirmed cursor context, unfinished prefix, unavailable context, current preedit priority, no unconditional post-confirm period");
+
+
+UnifiedKeyboardTests.Run();
+GodanKeyboardTests.Run();GodanPrototypeTests.Run();GodanEditingTests.Run();GodanSettingsTests.Run();
+GodanBracketTests.Run();GodanSymbolTests.Run();GodanSymbolCompositionTests.Run();GodanCorrectionTests.Run();GodanZenzTests.Run();
 
 sealed class ClauseConverter : IKanjiConverter
 {

@@ -1,7 +1,8 @@
-﻿// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-or-later
 using Android.App;
 using Android.Content;
 using Android.Graphics;
+using Android.Graphics.Drawables;
 using Android.InputMethodServices;
 using Android.OS;
 using Android.Text;
@@ -30,12 +31,18 @@ public sealed partial class KeyboardService : InputMethodService
     private LinearLayout? _candidates;
     private HorizontalScrollView? _candidateScroll;
     private NextKeyPrediction? _nextKeyPrediction;
+    private ISharedPreferencesOnSharedPreferenceChangeListener? _layoutListener;
+    private bool _godanEnabled;
     private string _predictionPrefix = "";
     private LetterTouch? _pendingLetterTouch;
     private bool _adaptiveAllowed;
+    private bool _readOnlyFeaturesAllowed;
     private string? _contextBefore, _contextAfter;
     private string? _candidateSignature;
     private readonly List<KeyTouch> _touches = [];
+    private readonly List<FlickTouch> _flickTouches = [];
+    private GodanPopup? _godanPopup;
+    private ShiftStateDrawable? _shiftIcon;
     private readonly KeyPressOrder _pressOrder = new();
     private Button? _mode;
     private Button? _shift;
@@ -43,19 +50,28 @@ public sealed partial class KeyboardService : InputMethodService
     private TextView? _punctuationHint;
     private char _punctuationAlternate = '.';
     private CompositionView? _shownView;
+    private string? _shownRawInput;
+    private long _inputRevision, _jobInputRevision;
+#if TYPING_TIMING_DIAGNOSTICS
+    private TypingTimingLog? _typingTiming;
+#endif
     private readonly KeyboardShift _shiftState = new();
     private Button? _hide, _clipboardButton;
     private bool _clipboardOpen;
+    private bool _settingsOpen;
+    private Button? _settingsButton;
     private bool _clipboardAllowed;
     private ClipboardSuggestion _clipboardSuggestion = new();
     private ISharedPreferences? _clipboardOfferPreferences;
     private readonly ClipboardHistory _clipboardHistory = new();
     private LinearLayout? _keyRows;
-    private LinearLayout? _keyboardBody;
-    private View? _leftHandSpace, _rightHandSpace;
+    private LinearLayout? _keyboardBody, _keyboardArea;
+    private View? _root;
+    private LinearLayout? _leftHandSpace, _rightHandSpace;
     private Button? _oneHandButton;
     private ISharedPreferences? _layoutPreferences;
     private int _oneHandMode; // 0: full width, 1: left, 2: right
+    private int _layoutMode; // 0: QWERTY, 1: Godan
     private bool _symbols;
     private string[]? _numberRows;
     private bool _phone;
@@ -66,6 +82,7 @@ public sealed partial class KeyboardService : InputMethodService
     private bool _dark;
     private global::Android.Content.Res.UiMode _systemNight;
     private bool _changingTheme;
+    private string _punctuationStyle = "";
     private bool _preeditActive;
     private int _generation;
     private int _jobGeneration;
@@ -73,9 +90,12 @@ public sealed partial class KeyboardService : InputMethodService
     private InputPreferenceStore? _preferences;
     private InputPreferences _activePreferences = new();
     private char _punctuationInput = ',';
+    private const int QwertyLayout = 0, GodanLayout = 1;
+    private int KeyboardHeightDp => 258;
 
     public override void OnCreate()
     {
+        _godanPopup = new GodanPopup(this);
         SetTheme(Resource.Style.MeltypeImeTheme);
         base.OnCreate();
         if (OperatingSystem.IsAndroidVersionAtLeast(29) && Window?.Window is { } imeWindow)
@@ -83,10 +103,18 @@ public sealed partial class KeyboardService : InputMethodService
         _layoutPreferences = GetSharedPreferences("keyboard-layout", FileCreationMode.Private);
         _oneHandMode = _layoutPreferences!.GetInt("one-hand-mode", 0);
         if (_oneHandMode is < 0 or > 2) _oneHandMode = 0;
+        _layoutMode = ReadLayout();
+        _godanEnabled = _layoutMode == GodanLayout;
         _clipboardOfferPreferences = GetSharedPreferences("clipboard-offer", FileCreationMode.Private);
         _clipboardSuggestion = new ClipboardSuggestion(_clipboardOfferPreferences!.GetLong("last-copy", 0));
         _preferences = new InputPreferenceStore(System.IO.Path.Combine(FilesDir!.AbsolutePath, "input-preferences.json"));
+#if TYPING_TIMING_DIAGNOSTICS
+        if (GetExternalFilesDir(null) is { } diagnosticsDirectory)
+            _typingTiming = new TypingTimingLog(Path.Combine(diagnosticsDirectory.AbsolutePath, "typing-pause-measurement"));
+#endif
         _main = new Handler(Looper.MainLooper!);
+        _layoutListener = new LayoutPreferenceListener(this);
+        _layoutPreferences.RegisterOnSharedPreferenceChangeListener(_layoutListener);
         _thread = new HandlerThread("MeltypeInput"); _thread.Start();
         _worker = new Handler(_thread.Looper!);
         _worker.Post(() =>
@@ -96,9 +124,10 @@ public sealed partial class KeyboardService : InputMethodService
                 var mozc = MozcJniBridge.Create(this);
                 var prediction = NextKeyPrediction.BuiltIn();
                 _activePreferences = _preferences!.Current;
-                mozc.LearningEnabled = () => _preferences.Current.LearningEnabled;
-                _session = new AndroidInputSession(mozc, mozc.Candidates, Output, () => _activePreferences,
-                    userDictionary: new AndroidUserDictionary(Path.Combine(FilesDir!.AbsolutePath, "user-dictionary.json")), personalTypos: LoadPersonalTypos(), clipboard: ReadClipboardCandidate,
+                var godan = _godanEnabled;
+                mozc.LearningEnabled = () => !godan && _preferences.Current.LearningEnabled;
+                _session = new AndroidInputSession(mozc, mozc.Candidates, Output, () => _activePreferences, learningAllowed: !godan, enableTypoCorrection: !godan, godanInput: godan, reviewAtTypingPause: !godan,
+                    userDictionary: new AndroidUserDictionary(Path.Combine(FilesDir!.AbsolutePath, "user-dictionary.json")), personalTypos: godan ? null : LoadPersonalTypos(), clipboard: ReadClipboardCandidate,
                     surrounding: () => (_contextBefore, _contextAfter), stateDirectory: FilesDir!.AbsolutePath);
                 _main.Post(() => { _nextKeyPrediction = prediction; _ready = true; Status(); });
             }
@@ -121,6 +150,7 @@ public sealed partial class KeyboardService : InputMethodService
         _candidateScroll?.SetBackgroundColor(MobileStyle.CandidateBackground);
         if (_clipboardButton != null) MobileStyle.KeyboardKey(_clipboardButton, function: true);
         if (_oneHandButton != null) MobileStyle.KeyboardKey(_oneHandButton, function: true);
+        if (_settingsButton != null) MobileStyle.KeyboardKey(_settingsButton, function: true);
         if (_hide != null) MobileStyle.KeyboardKey(_hide, function: true);
         if (Window?.Window is { } window)
         {
@@ -150,6 +180,7 @@ public sealed partial class KeyboardService : InputMethodService
         ApplyTheme();
         _letters.Clear();
         var root = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        _root = root;
         root.SetBackgroundColor(MobileStyle.KeyboardBackground);
         _inputRoot = root;
         var keyboardInsets = _keyboardInsets = new KeyboardInsets();
@@ -157,12 +188,15 @@ public sealed partial class KeyboardService : InputMethodService
         root.LayoutChange += (_, _) => root.Post(() => keyboardInsets.Apply(root));
         root.Post(() => { root.RequestApplyInsets(); keyboardInsets.Apply(root); });
         var keyboardArea = new LinearLayout(this) { Orientation = Orientation.Horizontal, BaselineAligned = false };
+        _keyboardArea = keyboardArea;
         _keyboardBody = new LinearLayout(this) { Orientation = Orientation.Vertical };
-        _leftHandSpace = new View(this); _rightHandSpace = new View(this);
-        keyboardArea.AddView(_leftHandSpace, new LinearLayout.LayoutParams(0, Dp(258), 1));
-        keyboardArea.AddView(_keyboardBody, new LinearLayout.LayoutParams(0, Dp(258), 4));
-        keyboardArea.AddView(_rightHandSpace, new LinearLayout.LayoutParams(0, Dp(258), 1));
-        root.AddView(keyboardArea, new LinearLayout.LayoutParams(-1, Dp(258)));
+        _leftHandSpace = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        _rightHandSpace = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        var height = KeyboardHeightDp;
+        keyboardArea.AddView(_leftHandSpace, new LinearLayout.LayoutParams(0, Dp(height), 1));
+        keyboardArea.AddView(_keyboardBody, new LinearLayout.LayoutParams(0, Dp(height), 4));
+        keyboardArea.AddView(_rightHandSpace, new LinearLayout.LayoutParams(0, Dp(height), 1));
+        root.AddView(keyboardArea, new LinearLayout.LayoutParams(-1, Dp(height)));
         ApplyHandLayout();
         _candidateSignature = null;
         var scroll = new HorizontalScrollView(this) { HorizontalScrollBarEnabled = false };
@@ -182,13 +216,20 @@ public sealed partial class KeyboardService : InputMethodService
         MobileStyle.KeyboardKey(_oneHandButton, function: true);
         _oneHandButton.Click += (_, _) => SetHandLayout(_oneHandMode switch { 0 => 2, 2 => 1, _ => 0 });
         candidateRow.AddView(_oneHandButton, new LinearLayout.LayoutParams(Dp(44), Dp(42)));
+        var settings = new Button(this) { Text = "⚙", TextSize = 21, ContentDescription = "キーボードの簡易設定" };
+        _settingsButton = settings;
+        MobileStyle.KeyboardKey(settings, function: true);
+        settings.Click += (_, _) => { _settingsOpen = !_settingsOpen; BuildKeyRows(); Status(); };
+        candidateRow.AddView(settings, new LinearLayout.LayoutParams(Dp(44), Dp(42)));
         candidateRow.AddView(scroll, new LinearLayout.LayoutParams(0, Dp(42), 1));
         _hide = new Button(this) { Text = "⌄", TextSize = 24, ContentDescription = "キーボードを閉じる" };
         MobileStyle.KeyboardKey(_hide, function: true); _hide.Click += (_, _) => HideKeyboard();
         candidateRow.AddView(_hide, new LinearLayout.LayoutParams(Dp(44), Dp(42)));
         _keyboardBody.AddView(candidateRow, new LinearLayout.LayoutParams(-1, Dp(42)));
-        _keyRows = new LinearLayout(this) { Orientation = Orientation.Vertical }; _keyboardBody.AddView(_keyRows, new LinearLayout.LayoutParams(-1, Dp(216)));
-        BuildKeyRows(); Status(); return root;
+        _keyRows = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        _keyboardBody.AddView(_keyRows, new LinearLayout.LayoutParams(-1, Dp(height - 42)));
+        BuildKeyRows(); Status();
+        return root;
     }
     private void SetHandLayout(int mode)
     {
@@ -196,22 +237,32 @@ public sealed partial class KeyboardService : InputMethodService
         _oneHandMode = mode;
         _layoutPreferences!.Edit()!.PutInt("one-hand-mode", mode)!.Apply();
         ApplyHandLayout();
+        BuildKeyRows(); Status();
     }
     private void ApplyHandLayout()
     {
         if (_leftHandSpace == null || _rightHandSpace == null) return;
         _leftHandSpace.Visibility = _oneHandMode == 2 ? ViewStates.Visible : ViewStates.Gone;
         _rightHandSpace.Visibility = _oneHandMode == 1 ? ViewStates.Visible : ViewStates.Gone;
+        var marginWeight = _layoutMode == GodanLayout && _numberRows == null ? 2 : 1;
+        ((LinearLayout.LayoutParams)_leftHandSpace.LayoutParameters!).Weight = marginWeight;
+        ((LinearLayout.LayoutParams)_rightHandSpace.LayoutParameters!).Weight = marginWeight;
     }
 
     private void BuildKeyRows()
     {
+        var punctuation = _preferences!.Current;
+        _punctuationStyle = punctuation.Comma + punctuation.Period;
         if (_keyRows == null) return;
         CancelTouches();
         _clipboardOpen = false;
-        _touches.Clear();
+        _touches.Clear(); _flickTouches.Clear();
         _pendingLetterTouch = null; _predictionPrefix = "";
-        _keyRows.RemoveAllViews(); _letters.Clear(); _shift = null; _mode = null; _punctuation = null;
+        _keyRows.RemoveAllViews(); _letters.Clear(); _shift = null; _shiftIcon = null; _mode = null; _punctuation = null;
+        _leftHandSpace?.RemoveAllViews(); _rightHandSpace?.RemoveAllViews();
+        ApplyHandLayout();
+        ApplyKeyboardMetrics();
+        if (_settingsOpen) { ShowKeyboardSettings(); return; }
         if (_numberRows != null)
         {
             for (var i = 0; i < _numberRows.Length; i++)
@@ -231,13 +282,18 @@ public sealed partial class KeyboardService : InputMethodService
             }
             return;
         }
-        foreach (var row in _symbols ? new[] { "1234567890", "@#¥%&-+(/「", "_':;\"!?" } : new[] { "qwertyuiop", "asdfghjkl-", "zxcvbnm" })
+        if (_layoutMode == GodanLayout)
+        {
+            BuildGodanRows();
+            return;
+        }
+        foreach (var row in _symbols ? new[] { "1234567890", "@#¥%&-+(/「", "*_':;\"!?" } : new[] { "qwertyuiop", "asdfghjkl-", "zxcvbnm" })
         {
             var line = new LinearLayout(this) { BaselineAligned = false };
-            var shortRow = row.Length == 7;
+            var shortRow = row.Length < 10;
             if (shortRow)
             {
-                if (_symbols) AddKey(line, "ABC", () => { _symbols = false; BuildKeyRows(); Status(); }, 1.5f, description: "英字配列に戻る");
+                if (_symbols) AddKey(line, "ABC", () => { _symbols = false; BuildKeyRows(); Status(); }, description: "英字配列に戻る");
                 else _shift = AddKey(line, "⇧", () => { _shiftState.Toggle(); Status(); }, 1.5f, description: "大文字・小文字を切り替える");
             }
             foreach (var c in row)
@@ -248,35 +304,236 @@ public sealed partial class KeyboardService : InputMethodService
                         longAction: _symbols || KeyboardSymbols.For(c) == null ? null : () => InputSymbol(KeyboardSymbols.For(c)!));
                 if (char.IsLetter(c)) _letters.Add((key, c));
             }
-            if (shortRow) AddKey(line, "⌫", () => Special(0x08), 1.5f, description: "削除、長押しで連続削除", repeat: true);
+            if (shortRow) AddKey(line, "⌫", () => Special(0x08), _symbols ? 1 : 1.5f, description: "削除、長押しで連続削除", repeat: true);
             _keyRows.AddView(line);
         }
-        var controls = new LinearLayout(this) { BaselineAligned = false };
-        AddKey(controls, _symbols ? "ABC" : "123", () => { _symbols = !_symbols; BuildKeyRows(); Status(); }, description: "数字・記号と英字配列を切り替える", longAction: ShowExtraSymbols);
-        _mode = AddKey(controls, "日英", () =>
+        BuildControlRow(54);
+    }
+
+    // Gboard の GODAN と同じ 5 段 3 列。中央の文字キーの左右に操作列を置く。
+    private void BuildGodanRows()
+    {
+        if (_keyRows == null) return;
+        var main = new LinearLayout(this) { Orientation = Orientation.Horizontal, BaselineAligned = false };
+        var left = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        var center = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        var right = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        if (_oneHandMode != 0)
         {
-            _predictionPrefix = "";
-            if (_restricted || !_ready) return;
-            if (!_english && !_choosingBrackets && !string.IsNullOrEmpty(_shownView?.Text))
-            { Queue(() => _session?.ToggleKana()); return; }
-            _english = !_english;
-            var english = _english;
-            Queue(() => _session?.SetEnglish(english)); Status();
-        }, description: "英語専用モードに切り替える", hint: "▴", longAction: ShowCharacterModes, longPressEnabled: false);
-        _punctuation = AddKey(controls, ",", () => Input(_punctuationInput), hint: ".", longAction: () => Input(_punctuationAlternate));
+            var margin = _oneHandMode == 2 ? _leftHandSpace! : _rightHandSpace!;
+            margin.AddView(new View(this), new LinearLayout.LayoutParams(-1, Dp(42)));
+            var controls = new LinearLayout(this) { Orientation = Orientation.Horizontal, BaselineAligned = false };
+            controls.AddView(left, new LinearLayout.LayoutParams(0, -1, 1));
+            controls.AddView(right, new LinearLayout.LayoutParams(0, -1, 1));
+            margin.AddView(controls, new LinearLayout.LayoutParams(-1, 0, 1));
+            main.AddView(center, new LinearLayout.LayoutParams(-1, -1));
+        }
+        else
+        {
+            main.AddView(left, new LinearLayout.LayoutParams(0, -1, 1));
+            main.AddView(center, new LinearLayout.LayoutParams(0, -1, 3));
+            main.AddView(right, new LinearLayout.LayoutParams(0, -1, 1));
+        }
+        _keyRows.AddView(main, new LinearLayout.LayoutParams(-1, -1));
+
+        // 左の操作列: 数字・左移動・配列切替・文字種
+        AddSideKey(left, "戻す", Undo, description: "元に戻す（未確定は取消、確定後は Ctrl+Z）");
+        AddSideKey(left, "←", () => Special(0x25), description: "左へ移動");
+        AddSideKey(left, _symbols ? "五段" : "記号", () => { _symbols = !_symbols; BuildKeyRows(); Status(); }, description: _symbols ? "GODAN配列に戻る" : "数字・記号テンキーへ切り替える", longAction: ShowExtraSymbols);
+        _shift = AddSideKey(left, "⇧", () => { _shiftState.Toggle(); Status(); }, description: "Shift、2回押すと大文字固定");
+        _mode = AddSideKey(left, "かな/英", ToggleGodanMode, description: "かな/英、自動判別と英語専用モードを切り替える", longAction: ShowCharacterModes, hint: "▴", longPressEnabled: false);
+
+        foreach (var row in _symbols ? GodanKeyboard.SymbolRows : GodanKeyboard.Rows)
+        {
+            var line = new LinearLayout(this) { BaselineAligned = false };
+            foreach (var model in row)
+            {
+                if (model == null) AddGodanModifierKey(line);
+                else AddGodanKey(line, model);
+            }
+            center.AddView(line, new LinearLayout.LayoutParams(-1, 0, 1));
+        }
+
+        // 右の操作列: 削除・右移動・確定
+        AddSideKey(right, "⌫", () => Special(0x08), description: "削除、長押しで連続削除", repeat: true);
+        AddSideKey(right, "→", () => Special(0x27), description: "右へ移動");
+        AddSideKey(right, "空白", InputSpace, description: "空白・変換");
+        AddSideKey(right, "↵", () => Special(0x0D), description: "確定・改行", height: 100);
+    }
+
+    private Button AddSideKey(LinearLayout column, string label, Action action, int height = 50,
+        string? description = null, bool repeat = false, Action? longAction = null, string? hint = null, bool longPressEnabled = true)
+    {
+        var row = new LinearLayout(this) { BaselineAligned = false };
+        var key = AddKey(row, label, action, height: height, description: description, repeat: repeat, longAction: longAction, hint: hint, longPressEnabled: longPressEnabled);
+        row.GetChildAt(0)!.LayoutParameters!.Height = -1;
+        column.AddView(row, new LinearLayout.LayoutParams(-1, 0, height));
+        return key;
+    }
+
+    private void BuildControlRow(int height)
+    {
+        if (_keyRows == null) return;
+        var controls = new LinearLayout(this) { BaselineAligned = false };
+        var godanSymbols = _symbols && _layoutMode == GodanLayout;
+        AddKey(controls, _symbols ? (godanSymbols ? "五段" : "ABC") : "123", () => { _symbols = !_symbols; BuildKeyRows(); Status(); }, height: height, description: godanSymbols ? "GODAN配列に戻る" : "数字・記号と英字配列を切り替える", longAction: ShowExtraSymbols);
+        _mode = AddKey(controls, "日英", ToggleMode, height: height, description: "英語専用モードに切り替える", hint: "▴", longAction: ShowCharacterModes, longPressEnabled: false);
+        _punctuation = AddKey(controls, ",", () => Input(_punctuationInput), height: height, hint: ".", longAction: () => Input(_punctuationAlternate));
         _punctuationHint = (TextView)((FrameLayout)_punctuation.Parent!).GetChildAt(1)!;
         _punctuation.ContentDescription = "句読点、右上の文字は上フリック・長押しで入力";
-        AddKey(controls, "空白", InputSpace, 3, description: "空白・変換");
-        AddKey(controls, "←", () => Special(0x25), description: "左へ移動");
-        AddKey(controls, "→", () => Special(0x27), description: "右へ移動");
-        AddKey(controls, "↵", () => Special(0x0D), 2, description: "確定・改行"); _keyRows.AddView(controls);
+        AddKey(controls, "空白", InputSpace, 3, height, description: "空白・変換");
+        AddKey(controls, "←", () => Special(0x25), height: height, description: "左へ移動");
+        AddKey(controls, "→", () => Special(0x27), height: height, description: "右へ移動");
+        AddKey(controls, "↵", () => Special(0x0D), 2, height, description: "確定・改行");
+        _keyRows.AddView(controls);
     }
+
+    private void AddGodanKey(LinearLayout row, GodanKey model)
+    {
+        model = GodanKeyboard.WithPunctuation(model, _preferences!.Current);
+        var key = new Button(this) { Text = model.Label, TextSize = 20, ContentDescription = GodanKeyboard.Describe(model) };
+        key.SetSingleLine(true);
+        MobileStyle.KeyboardKey(key);
+        var frame = new FrameLayout(this);
+        frame.AddView(key, new FrameLayout.LayoutParams(-1, -1));
+        static string? Hint(GodanAction? action) => action is { Hint: true } ? action.Label : null;
+        AddGodanHint(frame, Hint(model.Up), GravityFlags.Top | GravityFlags.CenterHorizontal, 0, 2, 0, 0);
+        AddGodanHint(frame, Hint(model.Down), GravityFlags.Bottom | GravityFlags.CenterHorizontal, 0, 0, 0, 2);
+        AddGodanHint(frame, Hint(model.Left), GravityFlags.Left | GravityFlags.CenterVertical, 6, 0, 0, 0);
+        AddGodanHint(frame, Hint(model.Right), GravityFlags.Right | GravityFlags.CenterVertical, 0, 0, 6, 0);
+        var indicate = AddFlickIndicator(key);
+        var touch = new FlickTouch(model, direction => InputGodan(model, direction), _pressOrder, Dp(GodanKeyboard.FlickThresholdDp),
+            () => { indicate(null); _godanPopup?.Hide(); },
+            directionChanged: direction => { indicate(model.Action(direction ?? GodanDirection.Tap) == null ? null : direction); _godanPopup?.Show(model, key, direction); },
+            pressStarted: () => _godanPopup?.Show(model, key));
+        _flickTouches.Add(touch); key.SetOnTouchListener(touch);
+        key.Click += (_, _) => { _pressOrder.BeforePress(); touch.Cancel(); InputGodan(model, GodanDirection.Tap); };
+        row.AddView(frame, new LinearLayout.LayoutParams(0, -1, 1));
+    }
+
+    private void AddGodanModifierKey(LinearLayout row)
+    {
+        var key = new Button(this) { Text = "大⇔小", TextSize = 13,
+            ContentDescription = "大⇔小。タップで小書き/通常を切り替え、対象外は濁点/半濁点を切り替え。上フリックで小書き/通常、左フリックで半濁点、右フリックで濁点" };
+        MobileStyle.KeyboardKey(key);
+        var frame = new FrameLayout(this);
+        frame.AddView(key, new FrameLayout.LayoutParams(-1, -1));
+        AddGodanHint(frame, "゛ ゜", GravityFlags.Top | GravityFlags.CenterHorizontal, 0, 2, 0, 0);
+        var model = new GodanKey("大⇔小",
+            Tap: new("", "大⇔小", Kind: GodanActionKind.CycleKana),
+            Up: new("", "小", Kind: GodanActionKind.SmallLarge, Hint: false),
+            Left: new("", "゜", Kind: GodanActionKind.Handakuten, Hint: false),
+            Right: new("", "゛", Kind: GodanActionKind.Dakuten, Hint: false));
+        var indicate = AddFlickIndicator(key);
+        var touch = new FlickTouch(model, direction => InputGodan(model, direction), _pressOrder, Dp(GodanKeyboard.FlickThresholdDp),
+            () => { indicate(null); _godanPopup?.Hide(); }, fallbackToTap: false,
+            directionChanged: direction => { indicate(model.Action(direction ?? GodanDirection.Tap) == null ? null : direction); _godanPopup?.Show(model, key, direction); },
+            pressStarted: () => _godanPopup?.Show(model, key));
+        _flickTouches.Add(touch); key.SetOnTouchListener(touch);
+        key.Click += (_, _) => { _pressOrder.BeforePress(); touch.Cancel(); InputGodan(model, GodanDirection.Tap); };
+        row.AddView(frame, new LinearLayout.LayoutParams(0, -1, 1));
+    }
+
+    private Action<GodanDirection?> AddFlickIndicator(Button key)
+    {
+        var highlight = new GodanDirectionDrawable();
+        key.Background = new LayerDrawable(new Drawable[] { key.Background!, highlight });
+        return highlight.Show;
+    }
+
+    private void AddGodanHint(FrameLayout frame, string? label, GravityFlags gravity, int left, int top, int right, int bottom)
+    {
+        if (label == null) return;
+        var mark = new TextView(this)
+        {
+            Text = label,
+            TextSize = 9,
+            Gravity = gravity,
+            ImportantForAccessibility = ImportantForAccessibility.No,
+            Clickable = false,
+            Focusable = false,
+        };
+        mark.SetIncludeFontPadding(false);
+        mark.SetTextColor(MobileStyle.Muted);
+        frame.AddView(mark, new FrameLayout.LayoutParams(Dp(36), Dp(14), gravity)
+        {
+            LeftMargin = Dp(left), TopMargin = Dp(top), RightMargin = Dp(right), BottomMargin = Dp(bottom),
+        });
+    }
+
+    private void ApplyKeyboardMetrics()
+    {
+        if (_keyboardArea == null || _keyboardBody == null || _keyRows == null) return;
+        var height = Dp(KeyboardHeightDp);
+        _keyboardArea.LayoutParameters!.Height = height;
+        _keyboardBody.LayoutParameters!.Height = height;
+        if (_leftHandSpace?.LayoutParameters is { } left) left.Height = height;
+        if (_rightHandSpace?.LayoutParameters is { } right) right.Height = height;
+        _keyRows.LayoutParameters!.Height = height - Dp(42);
+        _keyboardArea.RequestLayout();
+    }
+
+    private void InputGodan(GodanKey key, GodanDirection direction)
+    {
+        if (key.Action(direction) is not { } action) return;
+        _clipboardSuggestion.Dismiss();
+        var shift = _shiftState.Active;
+        var input = shift ? action.Input.ToUpperInvariant() : action.Input;
+        _shiftState.Consume();
+        if (action.Kind is not (GodanActionKind.Input or GodanActionKind.Punctuation))
+        {
+            if (_restricted)
+            {
+                if (action.Kind == GodanActionKind.Brackets) { BeginBrackets(action.Input); Status(); }
+                return;
+            }
+            Queue(() => _session?.GodanInput(key, direction, shift));
+            _predictionPrefix = "";
+            Status();
+            return;
+        }
+        if (_restricted)
+        {
+            CurrentInputConnection?.CommitText(input, 1);
+            _predictionPrefix = "";
+            Status();
+            return;
+        }
+        var letters = new string(action.Input.Where(c => c is >= 'a' and <= 'z').Select(char.ToLowerInvariant).ToArray());
+        _predictionPrefix = letters.Length == 0
+            ? ""
+            : (_predictionPrefix + letters)[^Math.Min(_predictionPrefix.Length + letters.Length, 32)..];
+        Queue(() => _session?.GodanInput(key, direction, shift));
+        Status();
+    }
+
+    private void ToggleGodanMode()
+    {
+        if (_restricted || !_ready) return;
+        _predictionPrefix = "";
+        _english = !_english;
+        var english = _english;
+        Queue(() => _session?.SetEnglish(english));
+        Status();
+    }
+
+    private void ToggleMode()
+    {
+        _predictionPrefix = "";
+        if (_restricted || !_ready) return;
+        if (!_english && !_choosingBrackets && !string.IsNullOrEmpty(_shownView?.Text))
+        { Queue(() => _session?.ToggleKana()); return; }
+        _english = !_english;
+        var english = _english;
+        Queue(() => _session?.SetEnglish(english)); Status();
+    }
+
     private int Dp(int pixels) => MobileStyle.Dp(this, pixels);
     private Button AddKey(LinearLayout row, string label, Action action, float weight = 1, int height = 54, string? description = null, bool repeat = false, string? hint = null, Action? longAction = null, bool longPressEnabled = true)
     {
         var key = new Button(this) { Text = label, TextSize = label.Length > 1 ? 13 : 20, ContentDescription = description ?? label };
         key.SetSingleLine(true);
-        MobileStyle.KeyboardKey(key, function: label is "⇧" or "⌫" or "↵" or "←" or "→" or "ABC" or "123" or "日英" or "空白" or "全消去"); Action invoke = () => { action(); if (label != "⇧") { _shiftState.Consume(); Status(); } };
+        MobileStyle.KeyboardKey(key, function: label is "⇧" or "⌫" or "↵" or "←" or "→" or "ABC" or "123" or "日英" or "空白" or "全消去" or "五段" or "QWERTY" or "戻す" or "記号" or "かな/英"); Action invoke = () => { action(); if (label != "⇧") { _shiftState.Consume(); Status(); } };
         key.Click += (_, _) => { _pressOrder.BeforePress(); invoke(); };
         {
             var touch = new KeyTouch(_main!, invoke, repeat, _pressOrder, ViewConfiguration.Get(this)!.ScaledTouchSlop,
@@ -305,6 +562,11 @@ public sealed partial class KeyboardService : InputMethodService
     public override void OnStartInput(EditorInfo? attribute, bool restarting)
     {
         base.OnStartInput(attribute, restarting);
+        if (_settingsOpen) { _settingsOpen = false; BuildKeyRows(); }
+        ConfigureInput(attribute, restarting);
+    }
+    private void ConfigureInput(EditorInfo? attribute, bool restarting)
+    {
         if (_changingTheme && restarting) return;
         _consumedKeys.Clear();
         _english = false;
@@ -325,9 +587,10 @@ public sealed partial class KeyboardService : InputMethodService
         if (wasNumeric || _numberRows != null) { _symbols = false; BuildKeyRows(); }
         _restricted = inputClass is InputTypes.ClassNumber or InputTypes.ClassPhone or InputTypes.ClassDatetime ||
             variation is InputTypes.TextVariationPassword or InputTypes.TextVariationVisiblePassword or InputTypes.TextVariationWebPassword;
-        var allowLearning = !_restricted && ((int)(attribute?.ImeOptions ?? 0) & 0x1000000) == 0;
-        _adaptiveAllowed = InputPersonalizationPolicy.Allows((int)type, (int)(attribute?.ImeOptions ?? 0));
-        var personalCandidatesAllowed = _adaptiveAllowed;
+        var godan = _godanEnabled;
+        var allowLearning = !godan && !_restricted && ((int)(attribute?.ImeOptions ?? 0) & 0x1000000) == 0;
+        var readOnlyFeaturesAllowed = _readOnlyFeaturesAllowed = InputPersonalizationPolicy.Allows((int)type, (int)(attribute?.ImeOptions ?? 0));
+        var personalCandidatesAllowed = _adaptiveAllowed = !godan && readOnlyFeaturesAllowed;
         _candidates?.RemoveAllViews();
         _candidateSignature = null;
         if (_hide != null) _hide.Visibility = ViewStates.Visible;
@@ -338,12 +601,15 @@ public sealed partial class KeyboardService : InputMethodService
             _session?.Reset();
             // Fixed policy per editor: an asynchronous learn operation cannot inherit another field's policy.
             var mozc = MozcJniBridge.Create(this, learning: allowLearning);
-            mozc.LearningEnabled = () => _preferences!.Current.LearningEnabled;
+            mozc.LearningEnabled = () => allowLearning && _preferences!.Current.LearningEnabled;
             _session = new AndroidInputSession(mozc, mozc.Candidates, Output, () => _activePreferences, allowLearning,
                 new AndroidUserDictionary(Path.Combine(FilesDir!.AbsolutePath, "user-dictionary.json")),
                 personalCandidatesAllowed ? LoadPersonalTypos() : null, clipboard: ReadClipboardCandidate,
                 surrounding: () => (_contextBefore, _contextAfter), stateDirectory: FilesDir!.AbsolutePath,
-                contextEvaluator: ContextEvaluatorForEditor(allowLearning), coherentRomanReview: true);
+                contextEvaluator: godan ? null : ContextEvaluatorForEditor(allowLearning), coherentRomanReview: !godan,
+                reviewAtTypingPause: !godan, timing: TimingForEditor(allowLearning && personalCandidatesAllowed),
+                enableTypoCorrection: !godan, godanInput: godan, allowReadOnlyFeatures: readOnlyFeaturesAllowed,
+                godanEvaluator: godan ? ContextEvaluatorForEditor(readOnlyFeaturesAllowed) : null);
             _session.SetEnglish(english);
         }); Status();
     }
@@ -351,7 +617,8 @@ public sealed partial class KeyboardService : InputMethodService
     {
         base.OnStartInputView(info, restarting);
         UpdateInputViewShown();
-        if (ApplyTheme()) BuildKeyRows();
+        var punctuation = _preferences!.Current;
+        if (ApplyTheme() || _punctuationStyle != punctuation.Comma + punctuation.Period) BuildKeyRows();
         var generation = ++_inputViewGeneration;
         if (PasswordKeyboardPolicy.RequiresSoftwareKeyboard((int)(info?.InputType ?? InputTypes.Null)))
             Window?.Window?.DecorView?.Post(() =>
@@ -360,19 +627,88 @@ public sealed partial class KeyboardService : InputMethodService
                     PasswordKeyboardPolicy.RequiresSoftwareKeyboard((int)(CurrentInputEditorInfo?.InputType ?? InputTypes.Null)))
                     RequestShowSelf(ShowFlags.Implicit);
             });
+        ApplyLayoutPreference();
         RefreshClipboardSuggestion(offer: true);
         Status();
+    }
+
+    internal void OnLayoutPreferenceChanged() => _main?.Post(ApplyLayoutPreference);
+
+    private int ReadLayout() => _layoutPreferences?.GetInt("layout-mode", QwertyLayout) == GodanLayout ? GodanLayout : QwertyLayout;
+    private void ShowKeyboardSettings()
+    {
+        var scroll = new ScrollView(this);
+        scroll.SetBackgroundColor(MobileStyle.KeyBackground);
+        var list = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        scroll.AddView(list);
+        _keyRows!.AddView(scroll, new LinearLayout.LayoutParams(-1, -1));
+        void Row(string title, string[] labels, int selected, Action<int> choose)
+        {
+            var row = new LinearLayout(this) { BaselineAligned = false };
+            var label = new TextView(this) { Text = title, TextSize = 13, Gravity = GravityFlags.Center };
+            label.SetTextColor(MobileStyle.Ink);
+            label.SetBackgroundColor(MobileStyle.FunctionKeyBackground);
+            row.AddView(label, new LinearLayout.LayoutParams(Dp(60), Dp(48)));
+            for (var i = 0; i < labels.Length; i++)
+            {
+                var index = i;
+                var button = new Button(this) { Text = (i == selected ? "✓ " : "") + labels[i], TextSize = 13, ContentDescription = title + " " + labels[i] };
+                MobileStyle.KeyboardKey(button);
+                button.Click += (_, _) => { if (index != selected) choose(index); };
+                row.AddView(button, new LinearLayout.LayoutParams(0, Dp(48), 1));
+            }
+            list.AddView(row);
+        }
+        Row("配列", ["QWERTY", "GODAN"], _layoutMode, mode =>
+        {
+            _layoutPreferences!.Edit()!.PutInt("layout-mode", mode)!.Apply();
+            ApplyLayoutPreference();
+        });
+        Row("テーマ", ["端末", "ライト", "ダーク"], (int)MobileStyle.Theme(this), mode =>
+        {
+            if (!MobileStyle.SaveTheme(this, (KeyboardTheme)mode)) { SettingsSaveError(); return; }
+            ApplyTheme(); BuildKeyRows(); Status();
+        });
+        Row("片手", ["全幅", "左", "右"], _oneHandMode, SetHandLayout);
+        Row("端末内AI", ["OFF", "ON"], _preferences!.Current.LocalZenz ? 1 : 0, mode =>
+        {
+            try { _preferences.Save(_preferences.Current with { LocalZenz = mode == 1 }); }
+            catch (System.IO.IOException) { SettingsSaveError(); return; }
+            FinishInputComposition();
+            ConfigureInput(CurrentInputEditorInfo, restarting: true);
+            BuildKeyRows(); Status();
+        });
+    }
+    private void SettingsSaveError() => Toast.MakeText(this, "設定を保存できません。", ToastLength.Short)!.Show();
+    private void ApplyLayoutPreference()
+    {
+        var mode = ReadLayout();
+        if (_layoutMode == mode) return;
+        FinishInputComposition();
+        _layoutMode = mode;
+        _godanEnabled = mode == GodanLayout;
+        _symbols = false;
+        ConfigureInput(CurrentInputEditorInfo, restarting: true);
+        ApplyHandLayout();
+        if (_keyRows != null) { BuildKeyRows(); Status(); }
+    }
+
+    private sealed class LayoutPreferenceListener : Java.Lang.Object, ISharedPreferencesOnSharedPreferenceChangeListener
+    {
+        private readonly KeyboardService _owner;
+        public LayoutPreferenceListener(KeyboardService owner) => _owner = owner;
+        public void OnSharedPreferenceChanged(ISharedPreferences? sharedPreferences, string? key)
+        {
+            if (key == "layout-mode") _owner.OnLayoutPreferenceChanged();
+        }
     }
 
     public override void OnFinishInput()
     {
         ++_inputViewGeneration;
         _consumedKeys.Clear();_keyTextEditor=false;
-        CancelTouches();
-        CurrentInputConnection?.FinishComposingText();
-        _preeditActive = false; _shownView = null; _choosingBrackets = false; _shiftState.Reset();
-        Interlocked.Increment(ref _generation);
-        _worker?.Post(() => { _session?.Reset(); _zenzEvaluator?.ClearCaches(); });
+        FinishInputComposition();
+        _worker?.Post(() => _zenzEvaluator?.ClearCaches());
         _candidates?.RemoveAllViews(); base.OnFinishInput();
         _candidateSignature = null;
     }
@@ -385,11 +721,21 @@ public sealed partial class KeyboardService : InputMethodService
             return;
         }
         if (finishingInput) _clipboardSuggestion.Dismiss();
-        CancelTouches(); _shiftState.Reset();
-        _english = false;
-        Queue(() => _session?.SetEnglish(false));
-        if (_symbols || _clipboardOpen) { _symbols = false; BuildKeyRows(); }
+        FinishInputComposition();
+        if (_symbols || _clipboardOpen || _settingsOpen) { _symbols = false; _settingsOpen = false; BuildKeyRows(); }
         Status(); base.OnFinishInputView(finishingInput);
+    }
+    private void FinishInputComposition()
+    {
+        CancelTouches();
+        // Preserve the exact text and selected conversions already visible in the editor.
+        // Finish composing before invalidating old asynchronous UI updates or resetting the session.
+        CurrentInputConnection?.FinishComposingText();
+        _preeditActive = false; _shownView = null; _shownKatakana = false; _choosingBrackets = false;
+        _english = false; _shiftState.Reset(); _predictionPrefix = "";
+        Interlocked.Increment(ref _generation);
+        _worker?.Post(() => { _session?.Reset(); _session?.SetEnglish(false); });
+        _candidateSignature = null;
     }
     public override void OnUpdateSelection(int oldSelStart, int oldSelEnd, int newSelStart, int newSelEnd, int candidatesStart, int candidatesEnd)
     {
@@ -436,6 +782,20 @@ public sealed partial class KeyboardService : InputMethodService
         else Queue(() => _session?.SpaceKey(shifted));
     }
 
+    private void Undo()
+    {
+        _clipboardSuggestion.Dismiss();
+        if (_restricted) return;
+        if (_shownView != null) { Special(0x1B); return; }
+        var editor = CurrentInputConnection;
+        if (editor == null) return;
+        var now = SystemClock.UptimeMillis();
+        var meta = (MetaKeyStates)0x3000; // META_CTRL_ON | META_CTRL_LEFT_ON
+        editor.SendKeyEvent(new KeyEvent(now, now, KeyEventActions.Down, Keycode.Z, 0, meta));
+        editor.SendKeyEvent(new KeyEvent(now, now, KeyEventActions.Up, Keycode.Z, 0, meta));
+        Status();
+    }
+
     private void Special(int key)
     {
         var shift = _shiftState.Active;
@@ -458,19 +818,27 @@ public sealed partial class KeyboardService : InputMethodService
     private void Queue(Action action)
     {
         if (!_ready) return;
-        _contextBefore = _adaptiveAllowed && !_restricted ? CurrentInputConnection?.GetTextBeforeCursor(128, (GetTextFlags)0) : null;
-        _contextAfter = _adaptiveAllowed && !_restricted ? CurrentInputConnection?.GetTextAfterCursor(64, (GetTextFlags)0) : null;
+        var inputTime = System.Environment.TickCount64;
+        var inputRevision = Interlocked.Increment(ref _inputRevision);
+        var displayedText = _shownView?.Text;
+        var displayedRaw = _shownRawInput;
+        var contextBefore = _readOnlyFeaturesAllowed && !_restricted ? CurrentInputConnection?.GetTextBeforeCursor(128, (GetTextFlags)0) : null;
+        var contextAfter = _readOnlyFeaturesAllowed && !_restricted ? CurrentInputConnection?.GetTextAfterCursor(64, (GetTextFlags)0) : null;
         var generation = Volatile.Read(ref _generation);
         var preferences = _preferences!.Current;
         _worker!.Post(() =>
         {
             if (generation != Volatile.Read(ref _generation)) return;
             _jobGeneration = generation;
+            _jobInputRevision = inputRevision;
             _activePreferences = preferences;
+            _contextBefore = contextBefore; _contextAfter = contextAfter;
+            _session?.SetInputEvent(inputTime, displayedText, displayedRaw);
             _editorUpdates = [];
             try { action(); }
             finally
             {
+                _session?.SetInputEvent(null);
                 ScheduleZenzPoll();
                 var updates = _editorUpdates.ToArray();
                 _editorUpdates = null;
@@ -491,6 +859,14 @@ public sealed partial class KeyboardService : InputMethodService
             }
         });
     }
+    private Action<TypingTimingEvent>? TimingForEditor(bool allowed)
+    {
+#if TYPING_TIMING_DIAGNOSTICS
+        if (allowed && _preferences?.Current.LearningEnabled == true && _typingTiming is { } timing)
+            return value => { if (_preferences?.Current.LearningEnabled == true) timing.Record(value); };
+#endif
+        return null;
+    }
     private void PostEditorUpdate(Action update)
     {
         if (_editorUpdates is { } updates) updates.Add(update);
@@ -499,13 +875,25 @@ public sealed partial class KeyboardService : InputMethodService
     private void Output(int operation, string text, CompositionView? view)
     {
         var generation = _jobGeneration;
+        var inputRevision = _jobInputRevision;
+        var raw = _session?.RawInput;
+#if TYPING_TIMING_DIAGNOSTICS
+        var reviewUpdate = _jobIsZenzPoll;
+#endif
         var katakana = _session?.Katakana == true;
         var choosingBrackets = _session?.ChoosingBrackets == true;
         PostEditorUpdate(() =>
         {
             if (generation != Volatile.Read(ref _generation)) return;
+            if (operation is 0 or 8 && inputRevision != Volatile.Read(ref _inputRevision)) return;
             var editor = CurrentInputConnection; if (editor == null) return;
-            if (operation == 0) { editor.SetComposingText(text, 1); _preeditActive = true; }
+            if (operation == 8)
+            {
+                if (!_preeditActive || _shownView is not { Converting: true } shown || view is null ||
+                    shown.Text != text || shown.SelectedClause != view.SelectedClause) return;
+                _shownView = view; Status(); return;
+            }
+            if (operation == 0) { editor.SetComposingText(text, 1); _preeditActive = true; _shownRawInput = raw; }
             else if (operation == 1) {
                 editor.CommitText(text, 1); _preeditActive = false; }
             else if (operation == 2)
@@ -518,6 +906,15 @@ public sealed partial class KeyboardService : InputMethodService
             else if (operation == 7) { editor.CommitText(text, 1); _preeditActive = false; MoveCursor(Keycode.DpadLeft); }
             else if (operation is 5 or 6) MoveCursor(operation == 5 ? Keycode.DpadLeft : Keycode.DpadRight);
             var previousView = _shownView;
+#if TYPING_TIMING_DIAGNOSTICS
+            if (operation == 0 && reviewUpdate && _adaptiveAllowed && _preferences?.Current.LearningEnabled == true)
+            {
+                var displayed = new TypingTimingEvent(TypingTimingKind.ReviewDisplayed, System.Environment.TickCount64,
+                    Status: previousView?.Text == text ? 0 : 1);
+                _worker?.Post(() => _typingTiming?.Record(displayed));
+            }
+#endif
+            if (operation is 1 or 2 or 7) _shownRawInput = null;
             if (operation is 1 or 7) _predictionPrefix = "";
             if (operation is 1 or 2 or 7 || previousView?.SelectedClause != view?.SelectedClause ||
                 previousView?.Text != view?.Text || previousView?.Candidates.Count is not > 0)
@@ -536,7 +933,7 @@ public sealed partial class KeyboardService : InputMethodService
             string.IsNullOrEmpty(view?.Text) && _clipboardHistory.Items.Contains(_clipboardSuggestion.Text ?? "")
                 ? _clipboardSuggestion.Text : null;
         var signature = view is { Candidates.Count: > 0 }
-                ? "c:" + string.Join('\0', view.Candidates.Take(24)) + "\u0001" + view.SelectedIndex
+                ? "c:" + string.Join('\0', view.Candidates) + "\u0001" + view.SelectedIndex
                 : "p:" + suggestion;
         signature += "\u0002" + view?.Typed + "\u0003" + string.Join('\0', view?.Predictions ?? []);
         if (_candidateSignature == signature) return;
@@ -549,15 +946,16 @@ public sealed partial class KeyboardService : InputMethodService
             typed.SetPadding(Dp(8), 0, Dp(8), 0); _candidates.AddView(typed, new LinearLayout.LayoutParams(-2, Dp(42)));
         }
         if (view is { Candidates.Count: > 0 } && _candidates != null)
-            for (var i = 0; i < Math.Min(view.Candidates.Count, 24); i++)
+            for (var i = 0; i < view.Candidates.Count; i++)
             {
                 var index = i; var button = new Button(this) { Text = view.Candidates[index], ContentDescription = "候補 " + index };
+                var candidateText = view.Candidates[index];
                 MobileStyle.KeyboardKey(button); button.TextSize = 17;
                 button.SetPadding(Dp(12), 0, Dp(12), 0);
                 button.SetTypeface(null, index == view.SelectedIndex ? TypefaceStyle.Bold : TypefaceStyle.Normal);
                 button.Click += (_, _) =>
                 {
-                    _shiftState.Consume(); Status(); Queue(() => _session?.Select(index));
+                    _shiftState.Consume(); Status(); Queue(() => _session?.SelectCandidateText(candidateText, view.Text, view.SelectedClause));
                 };
                 _candidates.AddView(button, new LinearLayout.LayoutParams(-2, Dp(42)));
             }
@@ -612,7 +1010,7 @@ public sealed partial class KeyboardService : InputMethodService
     }
     private string? ReadClipboardCandidate()
     {
-        if (_restricted || !_adaptiveAllowed) return null;
+        if (_restricted || !_readOnlyFeaturesAllowed) return null;
         var clip = ((global::Android.Content.ClipboardManager?)GetSystemService(ClipboardService))?.PrimaryClip;
         if (clip?.Description?.Extras?.GetBoolean("android.content.extra.IS_SENSITIVE", false) == true) return null;
         if (clip == null) return null;
@@ -660,6 +1058,7 @@ public sealed partial class KeyboardService : InputMethodService
         if (!_clipboardAllowed || _keyRows == null) return;
         CancelTouches();
         RefreshClipboardSuggestion();
+        _settingsOpen = false;
         _clipboardOpen = true; _keyRows.RemoveAllViews(); _letters.Clear(); _shift = null;
         var toolbar = new LinearLayout(this) { BaselineAligned = false };
         AddKey(toolbar, "全消去", () => { _clipboardHistory.Clear(); RenderClipboardItems(); }, height: 42, description: "クリップボード履歴を全消去");
@@ -697,7 +1096,7 @@ public sealed partial class KeyboardService : InputMethodService
     private void BeginBrackets(string pair)
     {
         if (_restricted) { CurrentInputConnection?.CommitText(pair, 1); MoveCursor(Keycode.DpadLeft); return; }
-        Queue(() => _session?.BeginBracketConversion(pair == "「」"));
+        Queue(() => _session?.BeginBracketConversion(pair));
     }
     private void MoveCursor(Keycode code)
     {
@@ -716,14 +1115,8 @@ public sealed partial class KeyboardService : InputMethodService
     private void Enter() { if (!SendDefaultEditorAction(true)) CurrentInputConnection?.CommitText("\n", 1); }
     private void HideKeyboard()
     {
-        _shiftState.Reset(); Status(); CancelTouches();
-        if (!_ready || _restricted) { RequestHideSelf((HideSoftInputFlags)0); return; }
-        var generation = Volatile.Read(ref _generation);
-        Queue(() =>
-        {
-            _session?.Commit();
-            _main!.Post(() => { if (generation == Volatile.Read(ref _generation)) RequestHideSelf((HideSoftInputFlags)0); });
-        });
+        FinishInputComposition(); Status();
+        RequestHideSelf((HideSoftInputFlags)0);
     }
     private void RefreshPunctuation()
     {
@@ -745,6 +1138,11 @@ public sealed partial class KeyboardService : InputMethodService
     private void Status()
     {
         RenderCandidates();
+        if (_settingsButton != null)
+        {
+            _settingsButton.Text = _settingsOpen ? "↩" : "⚙";
+            _settingsButton.ContentDescription = _settingsOpen ? "設定からキーボードに戻る" : "キーボードの簡易設定";
+        }
         if (_oneHandButton != null) _oneHandButton.Visibility = _shownView is { Candidates.Count: > 0 } ? ViewStates.Gone : ViewStates.Visible;
         RefreshPunctuation();
         if (_clipboardButton != null)
@@ -757,26 +1155,49 @@ public sealed partial class KeyboardService : InputMethodService
         if (_mode != null)
         {
             var pending = !_restricted && !_english && !_choosingBrackets && !string.IsNullOrEmpty(_shownView?.Text);
-            _mode.Text = pending ? (_shownKatakana ? "自動" : "カナ") : _restricted || _english ? "英語" : "自動";
-            _mode.ContentDescription = pending ? (_shownKatakana ? "日英自動判別に戻る" : "未確定文字をカタカナにする") : _english ? "日英自動判別に戻る" : "英語専用モードに切り替える";
-            _mode.ContentDescription += "、上フリックで文字種を選ぶ";
+            if (_layoutMode == GodanLayout && _numberRows == null)
+            {
+                _mode.Text = "かな/英";
+                _mode.ContentDescription = _english ? "かな/英、日英自動判別に戻る" : "かな/英、英語専用モードに切り替える";
+                _mode.ContentDescription += "、上フリックで文字種を選ぶ";
+                _mode.SetTypeface(null, _english ? TypefaceStyle.Bold : TypefaceStyle.Normal);
+            }
+            else
+            {
+                _mode.Text = pending ? (_shownKatakana ? "自動" : "カナ") : _restricted || _english ? "英語" : "自動";
+                _mode.ContentDescription = pending ? (_shownKatakana ? "日英自動判別に戻る" : "未確定文字をカタカナにする") : _english ? "日英自動判別に戻る" : "英語専用モードに切り替える";
+                _mode.ContentDescription += "、上フリックで文字種を選ぶ";
+            }
             _mode.Enabled = _ready && !_restricted;
         }
         foreach (var (key, letter) in _letters) key.Text = (_shiftState.Active ? char.ToUpperInvariant(letter) : letter).ToString();
-        if (_shift != null) { _shift.Text = _shiftState.Locked ? "⇪" : "⇧";
-            _shift.ContentDescription = _shiftState.Locked ? "大文字固定を解除" : "Shift、2回押すと大文字固定";
-            _shift.SetTypeface(null, _shiftState.Active ? TypefaceStyle.Bold : TypefaceStyle.Normal); }
+        if (_shift != null)
+        {
+            _shift.Text = "";
+            _shift.ContentDescription = _shiftState.Locked ? "大文字固定を解除" : _shiftState.Active ? "Shiftオン、次の1文字を大文字" : "Shift、2回押すと大文字固定";
+            if (_shiftIcon == null)
+            {
+                _shiftIcon = new ShiftStateDrawable(Dp(24), MobileStyle.Dark ? MobileStyle.Ink : Color.Black);
+                _shift.Background = new LayerDrawable([_shift.Background!, _shiftIcon]);
+            }
+            _shiftIcon.Show(_shiftState.Active, _shiftState.Locked);
+        }
     }
     public override void OnDestroy()
     {
         _worker?.Post(() => _session?.Reset());
+        if (_layoutListener != null) _layoutPreferences?.UnregisterOnSharedPreferenceChangeListener(_layoutListener);
+        _layoutListener = null;
         CancelTouches();
+#if TYPING_TIMING_DIAGNOSTICS
+        _typingTiming?.Dispose();
+#endif
         Interlocked.Increment(ref _generation); _zenzEvaluator?.Dispose(); _zenzEvaluator = null; _thread?.QuitSafely(); base.OnDestroy();
     }
 
-    private void CancelTouches() { foreach (var touch in _touches) touch.Cancel(); _predictionPrefix = ""; _pendingLetterTouch = null; }
     private PersonalRomajiTypos? LoadPersonalTypos() =>
         PersonalRomajiTypos.Load(Path.Combine(FilesDir!.AbsolutePath, "personal-romaji-typos.json"));
+    private void CancelTouches() { foreach (var touch in _touches) touch.Cancel(); foreach (var touch in _flickTouches) touch.Cancel(); _predictionPrefix = ""; _pendingLetterTouch = null; }
     private void CaptureLetterTouch(View source, MotionEvent e)
     {
         _pendingLetterTouch = null;
@@ -792,6 +1213,88 @@ public sealed partial class KeyboardService : InputMethodService
         }).ToArray();
         _pendingLetterTouch = AdaptiveKeyTarget.Capture(keys, x, y, c => _nextKeyPrediction.Probability(_predictionPrefix, c));
     }
+
+    // GODAN のフリック。押した方向をキーの表示に反映し、離した方向の文字を入力する。
+    private sealed class FlickTouch : Java.Lang.Object, View.IOnTouchListener
+    {
+        private readonly GodanKey _key;
+        private readonly Action<GodanDirection> _input;
+        private readonly KeyPressOrder _order;
+        private readonly int _slop;
+        private readonly Action _reset;
+        private readonly bool _fallbackToTap;
+        private readonly SymbolPress _press;
+        private readonly Action<GodanDirection?>? _directionChanged;
+        private readonly Action? _pressStarted;
+        private View? _view;
+        private GodanDirection? _direction;
+        private float _downX, _downY;
+        private bool _tracking;
+
+        public FlickTouch(GodanKey key, Action<GodanDirection> input, KeyPressOrder order, int slop, Action reset, bool fallbackToTap = false, Action<GodanDirection?>? directionChanged = null, Action? pressStarted = null)
+        {
+            _key = key; _input = input; _order = order; _slop = slop; _reset = reset; _fallbackToTap = fallbackToTap;
+            _press = new SymbolPress(Complete, () => { }, order, longPressEnabled: false);
+            _directionChanged = directionChanged;
+            _pressStarted = pressStarted;
+        }
+
+        private void Complete()
+        {
+            var direction = _direction ?? GodanDirection.Tap;
+            var action = _key.Action(direction);
+            _tracking = false; _direction = null;
+            if (_view != null) _view.Pressed = false;
+            _view = null; _reset();
+            if (action != null || _fallbackToTap) _input(action != null ? direction : GodanDirection.Tap);
+        }
+
+        public bool OnTouch(View? view, MotionEvent? e)
+        {
+            if (view == null || e == null) return false;
+            if (e.ActionMasked == MotionEventActions.Down)
+            {
+                _order.BeforePress();
+                Cancel();
+                _view = view; _tracking = true; _downX = e.GetX(); _downY = e.GetY(); _direction = null;
+                _press.Down();
+                view.Pressed = true;
+                _pressStarted?.Invoke();
+                return true;
+            }
+            if (!_tracking || view != _view) return true;
+            if (e.ActionMasked == MotionEventActions.Move)
+            {
+                UpdateDirection(view, e.GetX() - _downX, e.GetY() - _downY);
+                return true;
+            }
+            if (e.ActionMasked == MotionEventActions.Up)
+            {
+                UpdateDirection(view, e.GetX() - _downX, e.GetY() - _downY);
+                _press.Up();
+                return true;
+            }
+            if (e.ActionMasked == MotionEventActions.Cancel) { Cancel(); return true; }
+            return true;
+        }
+
+        private void UpdateDirection(View view, float dx, float dy)
+        {
+            var direction = GodanKeyboard.FlickDirection(dx, dy, _slop);
+            if (direction == _direction) return;
+            _direction = direction;
+            _directionChanged?.Invoke(direction);
+        }
+
+        public void Cancel()
+        {
+            _press.Cancel();
+            _tracking = false; _direction = null;
+            if (_view == null) return;
+            _view.Pressed = false; _view = null; _reset();
+        }
+    }
+
 
     private sealed class KeyTouch : Java.Lang.Object, View.IOnTouchListener
     {

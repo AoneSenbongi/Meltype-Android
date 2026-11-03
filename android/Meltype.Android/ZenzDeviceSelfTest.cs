@@ -10,6 +10,50 @@ namespace Meltype.Mobile;
 // Fixed test inputs only; no access to the current editor, personal dictionary or history.
 internal static class ZenzDeviceSelfTest
 {
+    public static void StartSemantic(Context context) => _ = Task.Run(async () =>
+    {
+        var resultPath = Path.Combine(context.FilesDir!.AbsolutePath, "semantic-selftest.json");
+        var folder = Path.Combine(context.CacheDir!.AbsolutePath, "semantic-selftest-" + Guid.NewGuid().ToString("N"));
+        var rows = new List<object>();
+        Directory.CreateDirectory(folder);
+        try
+        {
+            using var native = LocalZenz.Create(context);
+            if (!await native.WarmUpAsync()) throw new InvalidOperationException("Model preparation failed");
+            using var cached = new CachedContextEvaluator(native);
+            IReadOnlyList<string> Candidates(string reading) => reading switch
+            {
+                "つくばごう" => ["つくば号", "筑波号"],
+                "つくばだいがく" => ["筑波大学", "つくば大学"],
+                "はし" => ["橋", "箸"], _ => []
+            };
+            var learning = new SemanticConversionLearning(Path.Combine(folder, "preferences.json"), cached, cached, () => true, Candidates);
+            learning.Observe(new([new("つくばごう", "つくば号")], true, true));
+            for (var i = 0; i < 100; i++)
+            {
+                learning.Observe(new([new("つくばだいがく", "つくば大学")], true, true));
+                learning.Observe(new([new("はし", "橋")], true, true));
+            }
+            foreach (var item in new[]
+            {
+                (Reading: "つくばごう", Left: "東京駅からバスの", Right: "に乗った", Baseline: "筑波号", Expected: "つくば号"),
+                (Reading: "つくばだいがく", Left: "進学先として", Right: "を志望しています", Baseline: "筑波大学", Expected: "筑波大学"),
+                (Reading: "はし", Left: "食事で使う", Right: "を持つ", Baseline: "箸", Expected: "箸")
+            })
+            {
+                var request = new Meltype.Composition.ContextRequest(item.Reading, item.Left, item.Right, [item.Baseline], KanaConversion: true);
+                var clock = Stopwatch.StartNew();
+                using var deadline = new CancellationTokenSource(1500);
+                var actual = await learning.EvaluateAsync(request, deadline.Token);
+                rows.Add(new { item.Reading, actual, item.Expected, elapsedMs = clock.ElapsedMilliseconds });
+                if (actual != item.Expected) throw new InvalidOperationException("Semantic fixture failed: " + item.Reading);
+            }
+            File.WriteAllText(resultPath, JsonSerializer.Serialize(new { status = "PASS", rows }));
+        }
+        catch (Exception e) { File.WriteAllText(resultPath, JsonSerializer.Serialize(new { status = "FAIL", error = e.ToString(), rows })); }
+        finally { Directory.Delete(folder, recursive: true); }
+    });
+
     private sealed class ObservedEvaluator(Meltype.Composition.IContextEvaluator inner) : Meltype.Composition.IContextEvaluator
     {
         public List<object> Requests { get; } = [];

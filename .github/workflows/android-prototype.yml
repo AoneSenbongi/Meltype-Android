@@ -1,4 +1,4 @@
-name: Android prototype
+name: Android Mozc-only prototype
 on:
   workflow_dispatch:
 permissions:

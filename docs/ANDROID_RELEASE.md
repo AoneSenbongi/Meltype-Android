@@ -1,22 +1,21 @@
-Meltypeを基にした非公式Androidキーボードの試作版0.2.0です。元作者は雪代／Yukishiro氏です。
+# Android正式版のビルド・配布
 
-専用アイコン、導入状態が分かる設定画面、明るい背景と角丸のキーを追加しました。SimejiのQWERTY配置を参考に、英字3段と操作1段へ整理しました。数字・記号は「123」で切り替えます。Shift時はキー表示も大文字になります。本家Meltype 1.0.1の修正も含みます。
+Android 1.3.0はQWERTY/GODANを1アプリで扱う。通常appIdはjp.aonesenbongi.meltype、versionCode39。モデル同梱APK、対応ソース、GPL/第三者通知、初期設定、検証結果、SHA256を配布する。
 
-ライブ変換中も候補を上部へ表示します。候補をタップすると、他の文節と英語部分を保って確定します。候補欄は横スクロールできます。コンマのキーを長押しするとピリオドを入力します。入力方法の切替は右上のキーボードボタンです。
+## ビルド
 
-ローマ字入力で日英自動判別とOSS版Mozcのライブ変換を使えます。「日英」ボタンを押すと「ABC」の英語専用モードになり、もう一度押すと日英自動判別へ戻ります。日本語の句読点は全角の「，」「．」です。フリック入力はありません。
+1. .NET10とAndroid workload、JDK21、Android SDKを準備。固定Mozc 60fe4012e5eaa26805dbbb8e5548cbe6db4aaf98から両ABIのlibmozc.soとOSS mozc.dataを作る。[構成資料](ANDROID_PROTOTYPE.md)と.github/workflows/android-prototype.ymlを参照。
+2. azooKey/llama.cpp commit10131b23ee0dbd9d03dfc618cec9fe3402919277を取得。android/zenz-native/Build-Android.ps1 -Ndk <NDK> -LlamaSource <source> -BuildRoot <output>でarm64-v8a/x86_64をビルドし、libmeltype_zenz.soをandroid/Meltype.Android/Native/<ABI>/へ置く。NDK r27dで検証した。
+3. zenz-v3.2-small Q5_K_Mを用意しSHA256 29c223d4c23327b80fd13ebb5ab2555057a46317997d5da391584ffbef0db673を照合。[AI資料](ANDROID_ZENZ.md)とandroid/zenz-native/licensesを参照。Firebase公開構成は同梱するが秘密鍵・通知送信資格情報は含めない。
+4. dotnet build android/Meltype.Android -c Release -p:LocalZenzModel=<model.gguf> -p:AndroidSdkDirectory=<sdk> -p:JavaSdkDirectory=<jdk> -p:EmbedAssembliesIntoApk=true。回帰はdotnet run --project android/Meltype.Android.Tests -c Release、JNI検査はpython android/tools/check_apk_jni.py --registration dynamic <apk>。ソース検査と通知送信テストも行う。
+5. [署名手順](ANDROID_RELEASE_SIGNING.md)で既存署名履歴を保持して署名。appId・版番号・debuggable無効・両ABI・JNI・モデルSHA・通知文・16KB整列を確認し、署名した最終APKを実機へ上書き導入する。鍵の再生成やアンインストールは自動で行わない。
 
-対象はAndroid 8.0以降のarm64端末です。x86_64はエミュレーター検証用です。
+android-prototypeワークフローはMozcのみの試作ビルドで、正式モデル同梱・専用署名・正式Release公開は行わない。
 
-1. Assetsの`Meltype-Android-prototype.apk`をAndroidでダウンロードして開きます。
-2. APKを開いたアプリからのインストールを許可します。
-3. Meltypeアプリの「キーボードを有効にする」で有効にします。
-4. 「キーボードを選ぶ」でMeltypeを選択します。
+## 公開前後
 
-署名は試作用です。旧APKと署名が異なる場合は、旧版を削除してからインストールしてください。旧版の削除ではアプリの学習データも消えます。自動更新はありません。
+未処理PRとhead SHAを確認し、対象変更を判断。公開先・版番号・本文・ソースcommit・添付物ハッシュ・検証/制限を確定して提示し承認後にmainと版タグを更新する。公開後にタグ・添付物とSHA・本文を照合する。
 
-入力は端末内で処理し、インターネット権限は要求しません。Gboardのプログラム・辞書・学習履歴とは連携しません。パスワード欄と数字入力欄は直接入力です。
+正式Release公開は既存の更新通知ワークフローを起動し、通知ONの利用者へFCM配信する。この通知も公開前確認に含める。SNS投稿には別の指示が必要。
 
-入力処理のテスト、AndroidエミュレーターでのMozc接続と入力欄への表示・確定、実際のキー操作による日英混在・句読点・候補選択・日英切替・Shiftの表示を確認したAPKを公開します。画面は添付のPNGで確認できます。実機での入力速度、各アプリとの相性、画面回転、長時間入力は未確認です。
-
-[導入とソース](https://github.com/AoneSenbongi/Meltype-Android)。対応するソース、コミット情報、GPLと第三者ライセンス通知、テスト結果は配布ZIPに含めています。APK内の「ライセンス」からも通知を参照できます。
+通常版からの上書き更新で設定・辞書・学習データを保持する。別appIdのGODAN試作のデータは自動移行しない。Android8.xは旧署名、Android9以降は専用署名という既存ローテーションを保持する。Android8.x実機と全アプリでの動作は未検証。
