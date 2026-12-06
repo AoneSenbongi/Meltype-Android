@@ -42,6 +42,15 @@ static class UserDictionaryTests
             session.Reset(); foreach(var c in "a") session.Character(c);
             if (session.View?.Candidates.Contains("短い語") != true) throw new Exception("Short reading is absent from candidates");
             if(store.CompositionDictionary.Split("あいう") != null) throw new Exception("Short reading replaced a word prefix");
+            // 一覧・編集・削除
+            var initial = store.Words;
+            if (initial.Count != store.Count || !initial.Contains(new UserWord("あいさつ", "こんにちは\nよろしく"))) throw new Exception("Word list snapshot is wrong");
+            if (!store.Update(new UserWord("あいさつ", "こんにちは\nよろしく"), "あいさつ", "挨拶")) throw new Exception("Update returned false");
+            if (store.Lookup("あいさつ")[0] != "挨拶" || new AndroidUserDictionary(path).Lookup("あいさつ")[0] != "挨拶") throw new Exception("Updated word did not persist");
+            if (store.Update(new UserWord("ない", "無い"), "あ", "悪") || store.Count != initial.Count) throw new Exception("Updating a missing word changed dictionary");
+            if (!store.Remove(new UserWord("あいさつ", "挨拶")) || store.Lookup("あいさつ").Count != 0) throw new Exception("Remove failed");
+            if (store.Remove(new UserWord("あいさつ", "挨拶"))) throw new Exception("Removing a missing word returned true");
+            if (new AndroidUserDictionary(path).Lookup("あいさつ").Count != 0) throw new Exception("Removal did not persist");
             var before = store.Count;
             try { store.Import(Encoding.UTF8.GetBytes("{\"JAJP_KEY\":[\"てすと\"],\"JAJP_VALUE\":[]} ")); throw new Exception("Malformed arrays accepted"); }
             catch (InvalidDataException) { }

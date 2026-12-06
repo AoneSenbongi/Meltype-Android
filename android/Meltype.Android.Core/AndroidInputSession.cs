@@ -385,7 +385,13 @@ public sealed class AndroidInputSession : ICompositionHost
                 default:
                     foreach (var kana in action.Input)
                     {
-                        if (Meltype.Detection.KanaDetector.KeyForKana(kana) is { } entry)
+                        if (kana is 'ぁ' or 'ぃ' or 'ぅ' or 'ぇ' or 'ぉ' or 'っ' or 'ゃ' or 'ゅ' or 'ょ' or 'ゎ')
+                        {
+                            // 小さいかなはShift付きVKコード経由だと通常かなに化けるため、確定して直接入れる。
+                            Commit();
+                            CommitText(kana.ToString());
+                        }
+                        else if (Meltype.Detection.KanaDetector.KeyForKana(kana) is { } entry)
                             Key(entry.Vk, null, entry.Shift);
                         else if (char.IsAsciiLetter(kana))
                             Character(shift ? char.ToUpperInvariant(kana) : kana);

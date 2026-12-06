@@ -1,6 +1,6 @@
 # Android正式版のビルド・配布
 
-Android 1.4.0はQWERTY/GODAN/カナ12を1アプリで扱う。通常appIdはjp.aonesenbongi.meltype、versionCode44。モデル同梱APK、対応ソース、GPL/第三者通知、初期設定、検証結果、SHA256を配布する。
+Android 1.4.1はQWERTY/GODAN/カナ12を1アプリで扱う。通常appIdはjp.aonesenbongi.meltype、versionCode45。モデル同梱APK、対応ソース、GPL/第三者通知、初期設定、検証結果、SHA256を配布する。
 
 ## ビルド
 

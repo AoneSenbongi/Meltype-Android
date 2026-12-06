@@ -73,6 +73,8 @@ public sealed partial class KeyboardService : InputMethodService
     private ISharedPreferences? _layoutPreferences;
     private int _oneHandMode; // 0: full width, 1: left, 2: right
     private int _layoutMode; // 0: QWERTY, 1: Godan
+    private bool _kana12EnglishQwerty; // カナ12配列の英字入力をフリックでなくQWERTYにする
+    private bool _kana12EnglishTenkey = true; // 英字QWERTY面から数字を押したときテンキー(記号面)へ行くか
     private bool _symbols;
     private bool _extraSymbols; // QWERTYの記号配列で、残りの記号を置いた2ページ目を表示中。
     private string[]? _numberRows;
@@ -106,6 +108,8 @@ public sealed partial class KeyboardService : InputMethodService
         _oneHandMode = _layoutPreferences!.GetInt("one-hand-mode", 0);
         if (_oneHandMode is < 0 or > 2) _oneHandMode = 0;
         _layoutMode = ReadLayout();
+        _kana12EnglishQwerty = _layoutPreferences!.GetBoolean("kana12-english-qwerty", false);
+        _kana12EnglishTenkey = _layoutPreferences!.GetBoolean("kana12-english-tenkey", true);
         _godanEnabled = _layoutMode is GodanLayout or Kana12Layout;
         _clipboardOfferPreferences = GetSharedPreferences("clipboard-offer", FileCreationMode.Private);
         _clipboardSuggestion = new ClipboardSuggestion(_clipboardOfferPreferences!.GetLong("last-copy", 0));
@@ -298,7 +302,9 @@ public sealed partial class KeyboardService : InputMethodService
             BuildGodanRows();
             return;
         }
-        if (_layoutMode == Kana12Layout)
+        // カナ12の英字入力をQWERTYにする設定のときは、英字面だけQWERTY配列で表示する。
+        // ただし数字面は設定によりテンキー(カナ12の数字・記号面)にも行ける。
+        if (_layoutMode == Kana12Layout && !(_english && _kana12EnglishQwerty && (!_symbols || !_kana12EnglishTenkey)))
         {
             _extraSymbols = false;
             BuildKana12Rows();
@@ -373,7 +379,7 @@ public sealed partial class KeyboardService : InputMethodService
         AddSideKey(left, "←", () => Special(0x25), description: "左へ移動");
         AddSideKey(left, _symbols ? "五段" : "記号", () => { _symbols = !_symbols; BuildKeyRows(); Status(); }, description: _symbols ? "GODAN配列に戻る" : "数字・記号テンキーへ切り替える", longAction: ShowExtraSymbols, hint: _symbols ? null : "▴", flickThreshold: Dp(GodanKeyboard.FlickThresholdDp));
         _shift = AddSideKey(left, "⇧", () => { _shiftState.Toggle(); Status(); }, description: "Shift、2回押すと大文字固定");
-        _mode = AddSideKey(left, "かな/英", ToggleGodanMode, description: "かな/英、自動判別と英語専用モードを切り替える", longAction: ShowCharacterModes, hint: "▴", longPressEnabled: false);
+        _mode = AddSideKey(left, _english ? "日本語" : "英語", ToggleGodanMode, description: _english ? "日本語入力に切り替える" : "英語入力に切り替える", longAction: ShowCharacterModes, hint: "▴", longPressEnabled: false);
 
         foreach (var row in _symbols ? GodanKeyboard.SymbolRows : GodanKeyboard.Rows)
         {
@@ -408,12 +414,12 @@ public sealed partial class KeyboardService : InputMethodService
 
         AddSideKey(left, "戻す", Undo, description: "元に戻す");
         AddSideKey(left, "←", () => Special(0x25), description: "左へ移動");
-        AddSideKey(left, "かな/英", ToggleGodanMode, description: "かな入力と英字入力を切り替える", longAction: ShowCharacterModes, hint: "▴", longPressEnabled: false);
-        AddSideKey(left, _symbols ? (_english ? "英字" : "かな") : "123", () =>
+        AddSideKey(left, _english ? "日本語" : "英語", ToggleGodanMode, description: _english ? "日本語入力に切り替える" : "英語入力に切り替える", longAction: ShowCharacterModes, hint: "▴", longPressEnabled: false);
+        AddSideKey(left, _symbols ? (_english ? "英語" : "日本語") : "123", () =>
             {
                 _symbols = !_symbols; BuildKeyRows(); Status();
             },
-            description: _symbols ? (_english ? "英字配列に戻る" : "かな配列に戻る") : "数字・記号配列へ切り替える");
+            description: _symbols ? (_english ? "英語入力に戻る" : "日本語入力に戻る") : "数字・記号配列へ切り替える");
 
         foreach (var row in _symbols ? Kana12Keyboard.SymbolRows : _english ? Kana12Keyboard.LatinRows : Kana12Keyboard.Rows)
         {
@@ -638,7 +644,9 @@ public sealed partial class KeyboardService : InputMethodService
         { Queue(() => _session?.ToggleKana()); return; }
         _english = !_english;
         var english = _english;
-        Queue(() => _session?.SetEnglish(english)); Status();
+        Queue(() => _session?.SetEnglish(english));
+        if (_layoutMode == Kana12Layout) { if (!_english) _symbols = false; BuildKeyRows(); }
+        Status();
     }
 
     private int Dp(int pixels) => MobileStyle.Dp(this, pixels);
@@ -646,7 +654,7 @@ public sealed partial class KeyboardService : InputMethodService
     {
         var key = new Button(this) { Text = label, TextSize = label.Length > 1 ? 13 : 20, ContentDescription = description ?? label };
         key.SetSingleLine(true);
-        MobileStyle.KeyboardKey(key, function: label is "⇧" or "⌫" or "↵" or "←" or "→" or "ABC" or "123" or "日英" or "空白" or "全消去" or "五段" or "QWERTY" or "戻す" or "記号" or "かな/英" or "かな"); Action invoke = () => { action(); if (label != "⇧") { _shiftState.Consume(); Status(); } };
+        MobileStyle.KeyboardKey(key, function: label is "⇧" or "⌫" or "↵" or "←" or "→" or "ABC" or "123" or "日英" or "空白" or "全消去" or "五段" or "QWERTY" or "戻す" or "記号" or "かな/英" or "かな" or "日本語" or "英語"); Action invoke = () => { action(); if (label != "⇧") { _shiftState.Consume(); Status(); } };
         key.Click += (_, _) => { _pressOrder.BeforePress(); invoke(); };
         {
             var touch = new KeyTouch(_main!, invoke, repeat, _pressOrder, ViewConfiguration.Get(this)!.ScaledTouchSlop,
@@ -748,6 +756,13 @@ public sealed partial class KeyboardService : InputMethodService
 
     internal void OnLayoutPreferenceChanged() => _main?.Post(ApplyLayoutPreference);
 
+    internal void OnKana12EnglishPreferenceChanged() => _main?.Post(() =>
+    {
+        _kana12EnglishQwerty = _layoutPreferences?.GetBoolean("kana12-english-qwerty", false) ?? false;
+        _kana12EnglishTenkey = _layoutPreferences?.GetBoolean("kana12-english-tenkey", true) ?? true;
+        BuildKeyRows(); Status();
+    });
+
     private int ReadLayout()
     {
         var mode = _layoutPreferences?.GetInt("layout-mode", Kana12Layout) ?? Kana12Layout;
@@ -781,6 +796,18 @@ public sealed partial class KeyboardService : InputMethodService
         {
             _layoutPreferences!.Edit()!.PutInt("layout-mode", mode)!.Apply();
             ApplyLayoutPreference();
+        });
+        Row("英字", ["フリック", "QWERTY"], _kana12EnglishQwerty ? 1 : 0, mode =>
+        {
+            _kana12EnglishQwerty = mode == 1;
+            _layoutPreferences!.Edit()!.PutBoolean("kana12-english-qwerty", _kana12EnglishQwerty)!.Apply();
+            BuildKeyRows(); Status();
+        });
+        Row("数字入力", ["テンキー", "QWERTY"], _kana12EnglishTenkey ? 0 : 1, mode =>
+        {
+            _kana12EnglishTenkey = mode == 0;
+            _layoutPreferences!.Edit()!.PutBoolean("kana12-english-tenkey", _kana12EnglishTenkey)!.Apply();
+            BuildKeyRows(); Status();
         });
         Row("テーマ", ["端末", "ライト", "ダーク"], (int)MobileStyle.Theme(this), mode =>
         {
@@ -818,6 +845,7 @@ public sealed partial class KeyboardService : InputMethodService
         public void OnSharedPreferenceChanged(ISharedPreferences? sharedPreferences, string? key)
         {
             if (key == "layout-mode") _owner.OnLayoutPreferenceChanged();
+            else if (key is "kana12-english-qwerty" or "kana12-english-tenkey") _owner.OnKana12EnglishPreferenceChanged();
         }
     }
 
@@ -1292,8 +1320,8 @@ public sealed partial class KeyboardService : InputMethodService
             var pending = !_restricted && !_english && !_choosingBrackets && !string.IsNullOrEmpty(_shownView?.Text);
             if (_layoutMode == GodanLayout && _numberRows == null)
             {
-                _mode.Text = "かな/英";
-                _mode.ContentDescription = _english ? "かな/英、日英自動判別に戻る" : "かな/英、英語専用モードに切り替える";
+                _mode.Text = _english ? "日本語" : "英語";
+                _mode.ContentDescription = _english ? "日本語入力に切り替える" : "英語入力に切り替える";
                 _mode.ContentDescription += "、上フリックで文字種を選ぶ";
                 _mode.SetTypeface(null, _english ? TypefaceStyle.Bold : TypefaceStyle.Normal);
             }

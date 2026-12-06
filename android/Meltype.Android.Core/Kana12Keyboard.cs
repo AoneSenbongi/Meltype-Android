@@ -33,17 +33,17 @@ public static class Kana12Keyboard
          Key("や", "や", "ゃ", "ゅ", "ゆ", "よ"),
          Key("ら", "ら", "れ", "ろ", "り", "る")],
 
-        [new GodanKey("小", Mark("小", GodanActionKind.SmallLarge),
-             Left: Mark("、", GodanActionKind.Punctuation),
-             Up: Mark("・", GodanActionKind.Punctuation),
-             Right: Mark("゜", GodanActionKind.Handakuten),
-             Down: Mark("。", GodanActionKind.Punctuation)),
+        [new GodanKey("大⇔小", new("", "大⇔小", Kind: GodanActionKind.CycleKana),
+             Left: new("", "゛", Kind: GodanActionKind.Dakuten),
+             Up: new("", "小", Kind: GodanActionKind.SmallLarge),
+             Right: new("", "゜", Kind: GodanActionKind.Handakuten),
+             Down: Mark("・", GodanActionKind.Punctuation)),
          Key("わ", "わ", "を", null, null, "ん"),
-         new GodanKey("゛", Mark("゛", GodanActionKind.Dakuten),
-             Left: Mark("」", GodanActionKind.Punctuation),
+         new GodanKey("、", Mark("、", GodanActionKind.Punctuation),
+             Left: Mark("。", GodanActionKind.Punctuation),
              Up: Mark("?", GodanActionKind.Punctuation),
-             Right: Mark("「", GodanActionKind.Punctuation),
-             Down: Mark("!", GodanActionKind.Punctuation))],
+             Right: Mark("!", GodanActionKind.Punctuation),
+             Down: Mark("…", GodanActionKind.Punctuation))],
     ];
 
     /// <summary>数字・記号面。タップで数字、フリックで記号を入力する。</summary>
@@ -93,11 +93,19 @@ public static class Kana12Keyboard
         return string.Join("、", parts);
     }
 
-    /// <summary>ガラケー打ちの連打順。かなはあいうえお、英字は Gboard の左・上・右・下順。</summary>
+    /// <summary>ガラケー打ちの連打順。かなはあいうえお、英字は Gboard の左・上・右・下順。小さいかなは一周の後に続く。</summary>
     public static GodanAction[] CycleOrder(GodanKey key)
     {
         // 数字キーの連打ではフリック記号へ進めず、タップの数字を繰り返す。
         if (key.Label.Length == 1 && char.IsDigit(key.Label[0])) return [key.Tap];
+        if (key.Label == "わ")
+        {
+            var wa = new List<GodanAction>();
+            foreach (var action in new GodanAction?[] { key.Tap, key.Left, key.Down, key.Up, key.Right })
+                if (action is { Kind: GodanActionKind.Input } && wa.All(x => x.Input != action.Input)) wa.Add(action);
+            wa.Add(new("ゎ", "ゎ")); wa.Add(new("ー", "ー"));
+            return [.. wa];
+        }
         var order = key.Label is "abc" or "def" or "ghi" or "jkl" or "mno" or "pqrs" or "tuv" or "wxyz"
             ? new GodanAction?[] { key.Tap, key.Up, key.Right, key.Down, key.Left }
             : new GodanAction?[] { key.Tap, key.Right, key.Down, key.Left, key.Up };
@@ -105,6 +113,8 @@ public static class Kana12Keyboard
         foreach (var action in order)
             if (action is { Kind: GodanActionKind.Input } && list.All(x => x.Input != action.Input))
                 list.Add(action);
+        foreach (var small in key.Label switch { "あ" => new[] { "ぁ", "ぃ", "ぅ", "ぇ", "ぉ" }, "た" => new[] { "っ" }, "や" => new[] { "ょ" }, _ => Array.Empty<string>() })
+            if (list.All(x => x.Input != small)) list.Add(new(small, small));
         return [.. list];
     }
 }

@@ -12,6 +12,7 @@ using Android.Views;
 using Android.Views.InputMethods;
 using Android.Widget;
 using Meltype.AndroidCore;
+using Meltype.Composition;
 using Meltype.Config;
 using System.Text;
 
@@ -66,10 +67,10 @@ public sealed class MainActivity : Activity
         var layoutRow = new LinearLayout(this); layoutRow.SetGravity(GravityFlags.CenterVertical);
         layoutRow.AddView(Label("キーボード配列", 14, MobileStyle.Ink), new LinearLayout.LayoutParams(0,-2,1));
         var layoutChoice = new Spinner(this) { ContentDescription = "キーボード配列" };
-        var layoutAdapter = new ArrayAdapter<string>(this,global::Android.Resource.Layout.SimpleSpinnerItem,new[]{"QWERTY","GODAN"});
+        var layoutAdapter = new ArrayAdapter<string>(this,global::Android.Resource.Layout.SimpleSpinnerItem,new[]{"QWERTY","GODAN","かなフリック"});
         layoutAdapter.SetDropDownViewResource(global::Android.Resource.Layout.SimpleSpinnerDropDownItem);
         layoutChoice.Adapter = layoutAdapter;
-        var selectedLayout = layoutPreferences.GetInt("layout-mode",0)==1 ? 1 : 0;
+        var selectedLayout = Math.Clamp(layoutPreferences.GetInt("layout-mode",2),0,2);
         layoutChoice.SetSelection(selectedLayout);
         layoutChoice.ItemSelected += (_,e) =>
         {
@@ -79,6 +80,36 @@ public sealed class MainActivity : Activity
             else Toast.MakeText(this,"配列を保存できません。",ToastLength.Short)!.Show();
         };
         layoutRow.AddView(layoutChoice,new LinearLayout.LayoutParams(-2,Dp(48)));layout.AddView(layoutRow);
+        var englishRow = new LinearLayout(this); englishRow.SetGravity(GravityFlags.CenterVertical);
+        englishRow.AddView(Label("英字入力（カナ12）", 14, MobileStyle.Ink), new LinearLayout.LayoutParams(0,-2,1));
+        var englishChoice = new Spinner(this) { ContentDescription = "英字入力" };
+        var englishAdapter = new ArrayAdapter<string>(this,global::Android.Resource.Layout.SimpleSpinnerItem,new[]{"フリック","QWERTY"});
+        englishAdapter.SetDropDownViewResource(global::Android.Resource.Layout.SimpleSpinnerDropDownItem);
+        englishChoice.Adapter = englishAdapter;
+        var selectedEnglish = layoutPreferences.GetBoolean("kana12-english-qwerty", false) ? 1 : 0;
+        englishChoice.SetSelection(selectedEnglish);
+        englishChoice.ItemSelected += (_,e) =>
+        {
+            if(e.Position==selectedEnglish)return;
+            if(layoutPreferences.Edit()!.PutBoolean("kana12-english-qwerty",e.Position==1)!.Commit()) selectedEnglish=e.Position;
+            else Toast.MakeText(this,"英字入力の設定を保存できません。",ToastLength.Short)!.Show();
+        };
+        englishRow.AddView(englishChoice,new LinearLayout.LayoutParams(-2,Dp(48)));layout.AddView(englishRow);
+        var numbersRow = new LinearLayout(this); numbersRow.SetGravity(GravityFlags.CenterVertical);
+        numbersRow.AddView(Label("英語の数字入力（カナ12）", 14, MobileStyle.Ink), new LinearLayout.LayoutParams(0,-2,1));
+        var numbersChoice = new Spinner(this) { ContentDescription = "英語の数字入力" };
+        var numbersAdapter = new ArrayAdapter<string>(this,global::Android.Resource.Layout.SimpleSpinnerItem,new[]{"テンキー","QWERTY記号面"});
+        numbersAdapter.SetDropDownViewResource(global::Android.Resource.Layout.SimpleSpinnerDropDownItem);
+        numbersChoice.Adapter = numbersAdapter;
+        var selectedNumbers = layoutPreferences.GetBoolean("kana12-english-tenkey", true) ? 0 : 1;
+        numbersChoice.SetSelection(selectedNumbers);
+        numbersChoice.ItemSelected += (_,e) =>
+        {
+            if(e.Position==selectedNumbers)return;
+            if(layoutPreferences.Edit()!.PutBoolean("kana12-english-tenkey",e.Position==0)!.Commit()) selectedNumbers=e.Position;
+            else Toast.MakeText(this,"英語の数字入力の設定を保存できません。",ToastLength.Short)!.Show();
+        };
+        numbersRow.AddView(numbersChoice,new LinearLayout.LayoutParams(-2,Dp(48)));layout.AddView(numbersRow);
         Add("アプリを更新", ShowUpdate);
         Add("単語登録・辞書の取り込み", ShowDictionary);
         var themeRow = new LinearLayout(this);
@@ -158,8 +189,12 @@ public sealed class MainActivity : Activity
             try
             {
                 var settings = preferences.Current;
-                selectedLayout = layoutPreferences.GetInt("layout-mode", 0) == 1 ? 1 : 0;
+                selectedLayout = Math.Clamp(layoutPreferences.GetInt("layout-mode", 2), 0, 2);
                 if (layoutChoice.SelectedItemPosition != selectedLayout) layoutChoice.SetSelection(selectedLayout);
+                selectedEnglish = layoutPreferences.GetBoolean("kana12-english-qwerty", false) ? 1 : 0;
+                if (englishChoice.SelectedItemPosition != selectedEnglish) englishChoice.SetSelection(selectedEnglish);
+                selectedNumbers = layoutPreferences.GetBoolean("kana12-english-tenkey", true) ? 0 : 1;
+                if (numbersChoice.SelectedItemPosition != selectedNumbers) numbersChoice.SetSelection(selectedNumbers);
                 learning.Enabled = selectedLayout == 0;
                 comma.SetSelection(Array.IndexOf(commas, settings.Comma));
                 period.SetSelection(Array.IndexOf(periods, settings.Period));
@@ -269,16 +304,87 @@ public sealed class MainActivity : Activity
         reading.SetSingleLine(true); fields.AddView(reading); fields.AddView(word, new LinearLayout.LayoutParams(-1, Dp(96)));
         fields.AddView(Label("1文字の読みは候補のみ。既存の単語は保持します。", 12, MobileStyle.Muted));
         var register = new Button(this) { Text = "単語を登録" }; MobileStyle.Button(register); fields.AddView(register);
+        var cancelEdit = new Button(this) { Text = "編集を取消" }; MobileStyle.Button(cancelEdit); cancelEdit.Visibility = ViewStates.Gone; fields.AddView(cancelEdit);
+        var heading = Label("登録済みの単語", 14, MobileStyle.Ink); heading.SetPadding(0, Dp(16), 0, Dp(4)); fields.AddView(heading);
+        var list = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        var scroll = new ScrollView(this); scroll.AddView(list);
+        fields.AddView(scroll, new LinearLayout.LayoutParams(-1, Dp(280)));
+        UserWord? editing = null;
+        void RefreshList()
+        {
+            list.RemoveAllViews();
+            var words = new AndroidUserDictionary(DictionaryPath).Words;
+            if (words.Count == 0)
+            {
+                list.AddView(Label("登録された単語はありません。", 13, MobileStyle.Muted));
+                return;
+            }
+            foreach (var entry in words.Reverse())
+            {
+                var row = new LinearLayout(this) { Orientation = Orientation.Horizontal }; row.SetGravity(GravityFlags.CenterVertical);
+                var text = new TextView(this) { Text = $"{entry.Reading} → {entry.Word}", TextSize = 15 };
+                text.SetTextColor(MobileStyle.Ink);
+                row.AddView(text, new LinearLayout.LayoutParams(0, -2, 1));
+                var editButton = new Button(this) { Text = "編集" }; MobileStyle.Button(editButton);
+                editButton.Click += (_, _) =>
+                {
+                    editing = entry; reading.Text = entry.Reading; word.Text = entry.Word;
+                    register.Text = "変更を保存"; cancelEdit.Visibility = ViewStates.Visible;
+                };
+                row.AddView(editButton, new LinearLayout.LayoutParams(-2, Dp(44)));
+                var deleteButton = new Button(this) { Text = "削除" }; MobileStyle.Button(deleteButton);
+                deleteButton.Click += (_, _) =>
+                {
+                    var confirm = new AlertDialog.Builder(this);
+                    confirm.SetTitle("単語を削除");
+                    confirm.SetMessage($"「{entry.Word}」（読み：{entry.Reading}）を削除しますか？");
+                    confirm.SetPositiveButton("削除", (_, _) =>
+                    {
+                        try
+                        {
+                            new AndroidUserDictionary(DictionaryPath).Remove(entry);
+                            if (editing == entry) { editing = null; reading.Text = ""; word.Text = ""; register.Text = "単語を登録"; cancelEdit.Visibility = ViewStates.Gone; }
+                            RefreshDictionary(); RefreshList();
+                            Toast.MakeText(this, "削除しました。", ToastLength.Short)!.Show();
+                        }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Toast.MakeText(this, "辞書を保存できません。空き容量を確認してください。", ToastLength.Long)!.Show(); }
+                    });
+                    confirm.SetNegativeButton("取消", (_, _) => { });
+                    confirm.Show();
+                };
+                row.AddView(deleteButton, new LinearLayout.LayoutParams(-2, Dp(44)));
+                list.AddView(row);
+            }
+        }
+        cancelEdit.Click += (_, _) =>
+        {
+            editing = null; reading.Text = ""; word.Text = "";
+            register.Text = "単語を登録"; cancelEdit.Visibility = ViewStates.Gone;
+        };
         register.Click += (_, _) =>
         {
             try
             {
-                var added = new AndroidUserDictionary(DictionaryPath).Add(reading.Text ?? "", word.Text ?? "");
-                RefreshDictionary(); Toast.MakeText(this, added == 0 ? "同じ単語は登録済みです。" : "登録しました。次の入力から反映します。", ToastLength.Short)!.Show();
-                reading.Text = ""; word.Text = "";
+                var dictionary = new AndroidUserDictionary(DictionaryPath);
+                if (editing is { } before)
+                {
+                    var updated = dictionary.Update(before, reading.Text ?? "", word.Text ?? "");
+                    editing = null; register.Text = "単語を登録"; cancelEdit.Visibility = ViewStates.Gone;
+                    reading.Text = ""; word.Text = "";
+                    RefreshDictionary(); RefreshList();
+                    Toast.MakeText(this, updated ? "変更しました。次の入力から反映します。" : "対象の単語が見つかりませんでした。", ToastLength.Short)!.Show();
+                }
+                else
+                {
+                    var added = dictionary.Add(reading.Text ?? "", word.Text ?? "");
+                    RefreshDictionary(); RefreshList();
+                    Toast.MakeText(this, added == 0 ? "同じ単語は登録済みです。" : "登録しました。次の入力から反映します。", ToastLength.Short)!.Show();
+                    reading.Text = ""; word.Text = "";
+                }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Toast.MakeText(this, ex is InvalidDataException ? ex.Message : "辞書を保存できません。空き容量を確認してください。", ToastLength.Long)!.Show(); }
         };
+        RefreshList();
         using var dialog = new AlertDialog.Builder(this);
         dialog.SetTitle("ユーザー辞書"); dialog.SetView(fields);
         dialog.SetNeutralButton("ファイルを取り込む", (_, _) =>
@@ -316,7 +422,7 @@ public sealed class MainActivity : Activity
     private sealed class LayoutPreferenceListener(Action changed) : Java.Lang.Object, ISharedPreferencesOnSharedPreferenceChangeListener
     {
         public void OnSharedPreferenceChanged(ISharedPreferences? preferences, string? key)
-        { if (key == "layout-mode") changed(); }
+        { if (key is "layout-mode" or "kana12-english-qwerty" or "kana12-english-tenkey") changed(); }
     }
     protected override void OnResume()
     {

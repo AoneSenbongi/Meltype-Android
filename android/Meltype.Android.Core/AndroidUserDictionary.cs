@@ -11,6 +11,8 @@ public sealed class AndroidUserDictionary
     private readonly string _path;
     private List<UserWord> _words = [];
     public int Count => _words.Count;
+    /// <summary>登録済みの単語の一覧（登録順）。</summary>
+    public IReadOnlyList<UserWord> Words => _words.ToArray();
     public UserDictionary CompositionDictionary { get; private set; } = new(null, builtIn: false);
     public AndroidUserDictionary(string path)
     {
@@ -20,6 +22,23 @@ public sealed class AndroidUserDictionary
     }
     public IReadOnlyList<string> Lookup(string reading) => _words.Where(w => w.Reading == reading).Select(w => w.Word).Reverse().ToArray();
     public int Add(string reading, string word) => Merge([Validate(reading, word)]);
+
+    /// <summary>既存の単語を新しい読み・単語に置き換える。対象が無ければ false。</summary>
+    public bool Update(UserWord before, string reading, string word)
+    {
+        if (!_words.Contains(before)) return false;
+        var updated = Validate(reading, word);
+        Save(_words.Select(w => w == before ? updated : w).Distinct().ToList());
+        return true;
+    }
+
+    /// <summary>単語を1件削除する。対象が無ければ false。</summary>
+    public bool Remove(UserWord word)
+    {
+        if (!_words.Contains(word)) return false;
+        Save(_words.Where(w => w != word).ToList());
+        return true;
+    }
     public ImportResult Import(byte[] bytes)
     {
         var result = Parse(bytes);
@@ -31,6 +50,10 @@ public sealed class AndroidUserDictionary
         if (next.Count > 5000) throw new InvalidDataException("登録できる単語は5000件までです。");
         var added = next.Count - _words.Count;
         if (added == 0) return 0;
+        Save(next); return added;
+    }
+    private void Save(List<UserWord> next)
+    {
         var json = JsonSerializer.Serialize(next);
         if (Encoding.UTF8.GetByteCount(json) > 1_000_000) throw new InvalidDataException("辞書の合計が1MBを超えます。単語を減らしてください。");
         Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(_path))!);
@@ -41,7 +64,7 @@ public sealed class AndroidUserDictionary
             File.Move(temp, _path, true);
         }
         finally { if (File.Exists(temp)) File.Delete(temp); }
-        _words = next; Rebuild(); return added;
+        _words = next; Rebuild();
     }
     private void Rebuild()
     {
