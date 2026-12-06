@@ -36,6 +36,31 @@ internal static class KeyboardInteractionTests
         for (var i = 0; i < letters.Length; i++)
             if (KeyboardSymbols.For(letters[i]) != symbols[i])
                 throw new Exception($"Long press and symbol layout differ at {letters[i]}: expected {symbols[i]}, got {KeyboardSymbols.For(letters[i])}");
+        if (string.Concat(KeyboardSymbols.Extra) != "*=()[]{}\\<>^|~" || KeyboardSymbols.Extra.Distinct().Count() != KeyboardSymbols.Extra.Length || KeyboardSymbols.Extra.Any(s => s.Length != 1))
+            throw new Exception("Extra symbols changed, repeat a symbol or stop being single characters");
+        if (KeyboardSymbols.Extra.Skip(1).Any(symbols.Contains))
+            throw new Exception("Extra symbols repeat a symbol that already has its own key in the symbol layout");
+        foreach (var (label, expected) in new[] { ("+", "="), ("/", "\\"), ("&", "|"), ("#", "^"), ("-", "~"), (":", "<"), (";", ">") })
+            if (KeyboardSymbols.Flick(label) != expected || !KeyboardSymbols.Extra.Contains(expected))
+                throw new Exception($"Symbol layout flick differs at {label}: expected {expected}, got {KeyboardSymbols.Flick(label)}");
+        foreach (var label in new[] { "1", "0", "()", "「」", "*", "_", "'", "\"", "!", "?" })
+            if (KeyboardSymbols.Flick(label) != null)
+                throw new Exception($"Symbol layout flick should be empty at {label}");
+        // かな12の数字・記号面から、記号配列と追加記号ページのすべての記号を入力できること。
+        var kanaSymbols = new List<string>();
+        foreach (var row in Kana12Keyboard.SymbolRows)
+            foreach (var key in row)
+            {
+                if (key == null) continue;
+                foreach (var action in new[] { key.Tap, key.Left, key.Up, key.Right, key.Down })
+                    if (action != null) kanaSymbols.Add(action.Input);
+            }
+        var requiredSymbols = symbols.Skip(10)
+            .SelectMany(s => s is "()" ? new[] { "(", ")" } : s is "「」" ? new[] { "「", "」" } : new[] { s })
+            .Concat(KeyboardSymbols.Extra).Concat(new[] { "$" }).Distinct();
+        foreach (var required in requiredSymbols)
+            if (!kanaSymbols.Contains(required))
+                throw new Exception($"Kana12 symbol face cannot input {required}");
         var taps = 0; var holds = 0;
         var order = "";
         var sequence = new KeyPressOrder();

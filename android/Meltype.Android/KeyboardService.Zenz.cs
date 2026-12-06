@@ -48,6 +48,8 @@ public sealed partial class KeyboardService
             _zenzPoll = null;
             if (generation != Volatile.Read(ref _generation)) { ScheduleZenzPoll(); return; }
             _jobGeneration = generation;
+            // zenzのポーリングはQueueを通らないため、出力が古い入力として破棄されないように揃える。
+            _jobInputRevision = Volatile.Read(ref _inputRevision);
 #if TYPING_TIMING_DIAGNOSTICS
             _jobIsZenzPoll = true;
             try { if (_session?.PollContextEvaluation(Environment.TickCount64) == true)

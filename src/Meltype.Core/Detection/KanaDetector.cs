@@ -50,6 +50,16 @@ public sealed class KanaDetector
 
     public static bool IsKanaKey(int vk) => JisKana.ContainsKey(vk);
 
+    /// <summary>かな文字を打つ JIS かなキーと Shift の有無。かな入力で扱えない文字なら null。</summary>
+    public static (int Vk, bool Shift)? KeyForKana(char kana)
+    {
+        foreach (var (vk, shifted) in JisKanaShift)
+            if (shifted == kana) return (vk, true);
+        foreach (var (vk, value) in JisKana)
+            if (value == kana) return (vk, false);
+        return null;
+    }
+
     /// <summary>JIS かな配列でそのキーが入力するかな (濁点・半濁点のキーは ゛ ゜)。かなのキーでなければ null。</summary>
     public static char? KanaForKey(int vk, bool shift) =>
         shift && JisKanaShift.TryGetValue(vk, out var shifted) ? shifted : JisKana.TryGetValue(vk, out var kana) ? kana : null;

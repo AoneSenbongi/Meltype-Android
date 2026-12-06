@@ -47,6 +47,7 @@ public sealed partial class KeyboardService : InputMethodService
     private Button? _mode;
     private Button? _shift;
     private Button? _punctuation;
+    private Button? _zenzReject;
     private TextView? _punctuationHint;
     private char _punctuationAlternate = '.';
     private CompositionView? _shownView;
@@ -73,6 +74,7 @@ public sealed partial class KeyboardService : InputMethodService
     private int _oneHandMode; // 0: full width, 1: left, 2: right
     private int _layoutMode; // 0: QWERTY, 1: Godan
     private bool _symbols;
+    private bool _extraSymbols; // QWERTYの記号配列で、残りの記号を置いた2ページ目を表示中。
     private string[]? _numberRows;
     private bool _phone;
     private bool _shownKatakana, _choosingBrackets;
@@ -90,7 +92,7 @@ public sealed partial class KeyboardService : InputMethodService
     private InputPreferenceStore? _preferences;
     private InputPreferences _activePreferences = new();
     private char _punctuationInput = ',';
-    private const int QwertyLayout = 0, GodanLayout = 1;
+    private const int QwertyLayout = 0, GodanLayout = 1, Kana12Layout = 2;
     private int KeyboardHeightDp => 258;
 
     public override void OnCreate()
@@ -104,7 +106,7 @@ public sealed partial class KeyboardService : InputMethodService
         _oneHandMode = _layoutPreferences!.GetInt("one-hand-mode", 0);
         if (_oneHandMode is < 0 or > 2) _oneHandMode = 0;
         _layoutMode = ReadLayout();
-        _godanEnabled = _layoutMode == GodanLayout;
+        _godanEnabled = _layoutMode is GodanLayout or Kana12Layout;
         _clipboardOfferPreferences = GetSharedPreferences("clipboard-offer", FileCreationMode.Private);
         _clipboardSuggestion = new ClipboardSuggestion(_clipboardOfferPreferences!.GetLong("last-copy", 0));
         _preferences = new InputPreferenceStore(System.IO.Path.Combine(FilesDir!.AbsolutePath, "input-preferences.json"));
@@ -126,9 +128,10 @@ public sealed partial class KeyboardService : InputMethodService
                 _activePreferences = _preferences!.Current;
                 var godan = _godanEnabled;
                 mozc.LearningEnabled = () => !godan && _preferences.Current.LearningEnabled;
+                var kana12 = _layoutMode == Kana12Layout;
                 _session = new AndroidInputSession(mozc, mozc.Candidates, Output, () => _activePreferences, learningAllowed: !godan, enableTypoCorrection: !godan, godanInput: godan, reviewAtTypingPause: !godan,
                     userDictionary: new AndroidUserDictionary(Path.Combine(FilesDir!.AbsolutePath, "user-dictionary.json")), personalTypos: godan ? null : LoadPersonalTypos(), clipboard: ReadClipboardCandidate,
-                    surrounding: () => (_contextBefore, _contextAfter), stateDirectory: FilesDir!.AbsolutePath);
+                    surrounding: () => (_contextBefore, _contextAfter), stateDirectory: FilesDir!.AbsolutePath, kana12Input: kana12);
                 _main.Post(() => { _nextKeyPrediction = prediction; _ready = true; Status(); });
             }
             catch (Exception) { _main.Post(() => Toast.MakeText(this, "変換エンジンを起動できません。入力方法を切り替えてください。", ToastLength.Long)!.Show()); }
@@ -149,6 +152,7 @@ public sealed partial class KeyboardService : InputMethodService
         _inputRoot?.SetBackgroundColor(MobileStyle.KeyboardBackground);
         _candidateScroll?.SetBackgroundColor(MobileStyle.CandidateBackground);
         if (_clipboardButton != null) MobileStyle.KeyboardKey(_clipboardButton, function: true);
+        if (_zenzReject != null) MobileStyle.KeyboardKey(_zenzReject, function: true);
         if (_oneHandButton != null) MobileStyle.KeyboardKey(_oneHandButton, function: true);
         if (_settingsButton != null) MobileStyle.KeyboardKey(_settingsButton, function: true);
         if (_hide != null) MobileStyle.KeyboardKey(_hide, function: true);
@@ -221,6 +225,13 @@ public sealed partial class KeyboardService : InputMethodService
         MobileStyle.KeyboardKey(settings, function: true);
         settings.Click += (_, _) => { _settingsOpen = !_settingsOpen; BuildKeyRows(); Status(); };
         candidateRow.AddView(settings, new LinearLayout.LayoutParams(Dp(44), Dp(42)));
+        // zenzが適用した直前の変換の評価ボタン。適用済みの変換が表示されている間だけ出る。
+        var zenzReject = new Button(this) { Text = "×", TextSize = 20, ContentDescription = "zenzの直前の変換を元に戻して評価する" };
+        _zenzReject = zenzReject;
+        MobileStyle.KeyboardKey(zenzReject, function: true);
+        zenzReject.Click += (_, _) => Queue(() => _session?.RejectZenzConversion());
+        zenzReject.Visibility = ViewStates.Gone;
+        candidateRow.AddView(zenzReject, new LinearLayout.LayoutParams(Dp(44), Dp(42)));
         candidateRow.AddView(scroll, new LinearLayout.LayoutParams(0, Dp(42), 1));
         _hide = new Button(this) { Text = "⌄", TextSize = 24, ContentDescription = "キーボードを閉じる" };
         MobileStyle.KeyboardKey(_hide, function: true); _hide.Click += (_, _) => HideKeyboard();
@@ -244,7 +255,7 @@ public sealed partial class KeyboardService : InputMethodService
         if (_leftHandSpace == null || _rightHandSpace == null) return;
         _leftHandSpace.Visibility = _oneHandMode == 2 ? ViewStates.Visible : ViewStates.Gone;
         _rightHandSpace.Visibility = _oneHandMode == 1 ? ViewStates.Visible : ViewStates.Gone;
-        var marginWeight = _layoutMode == GodanLayout && _numberRows == null ? 2 : 1;
+        var marginWeight = _layoutMode is GodanLayout or Kana12Layout && _numberRows == null ? 2 : 1;
         ((LinearLayout.LayoutParams)_leftHandSpace.LayoutParameters!).Weight = marginWeight;
         ((LinearLayout.LayoutParams)_rightHandSpace.LayoutParameters!).Weight = marginWeight;
     }
@@ -287,24 +298,45 @@ public sealed partial class KeyboardService : InputMethodService
             BuildGodanRows();
             return;
         }
-        foreach (var row in _symbols ? new[] { "1234567890", "@#¥%&-+(/「", "*_':;\"!?" } : new[] { "qwertyuiop", "asdfghjkl-", "zxcvbnm" })
+        if (_layoutMode == Kana12Layout)
         {
+            _extraSymbols = false;
+            BuildKana12Rows();
+            return;
+        }
+        if (!_symbols) _extraSymbols = false;
+        var extra = _symbols && _extraSymbols;
+        var rest = string.Concat(KeyboardSymbols.Extra);
+        // 追加記号ページではアスタリスクを2段目から3段目へ移し、2段目の両端を空白にする。
+        var rows = extra ? new[] { "1234567890", rest[1..8], rest[..1] + rest[8..] }
+            : _symbols ? new[] { "1234567890", "@#¥%&-+(/「", "_':;\"!?" } : new[] { "qwertyuiop", "asdfghjkl-", "zxcvbnm" };
+        for (var r = 0; r < rows.Length; r++)
+        {
+            var row = rows[r];
             var line = new LinearLayout(this) { BaselineAligned = false };
             var shortRow = row.Length < 10;
-            if (shortRow)
+            var side = (10 - row.Length) / 3f;
+            // 記号配列の短い行の左端は「記号」キー（もう一方の記号ページへ切り替え）、右端は削除キー。
+            if (shortRow && side > 0)
             {
-                if (_symbols) AddKey(line, "ABC", () => { _symbols = false; BuildKeyRows(); Status(); }, description: "英字配列に戻る");
-                else _shift = AddKey(line, "⇧", () => { _shiftState.Toggle(); Status(); }, 1.5f, description: "大文字・小文字を切り替える");
+                if (!_symbols) _shift = AddKey(line, "⇧", () => { _shiftState.Toggle(); Status(); }, 1.5f, description: "大文字・小文字を切り替える");
+                else if (extra && r == 1) AddKey(line, "", () => { }, side, description: "");
+                else AddKey(line, "記号", () => { _extraSymbols = !extra; BuildKeyRows(); Status(); }, side, description: extra ? "もとの記号配列へ戻る" : "残りの記号のページを開く");
             }
             foreach (var c in row)
             {
-                var pair = c switch { '(' => "()", '「' => "「」", _ => null };
-                var key = pair != null ? AddKey(line, pair, () => BeginBrackets(pair), description: "括弧 " + pair + "の種類を選ぶ")
-                    : AddKey(line, c.ToString(), () => Input(_shiftState.Apply(c)), hint: _symbols ? null : KeyboardSymbols.For(c),
-                        longAction: _symbols || KeyboardSymbols.For(c) == null ? null : () => InputSymbol(KeyboardSymbols.For(c)!));
+                var pair = extra ? null : c switch { '(' => "()", '「' => "「」", _ => null };
+                var flick = _symbols && !extra ? KeyboardSymbols.Flick(pair ?? c.ToString()) : null;
+                var key = pair != null && flick == null ? AddKey(line, pair, () => BeginBrackets(pair), description: "括弧 " + pair + "の種類を選ぶ")
+                    : AddKey(line, pair ?? c.ToString(), () => Input(_shiftState.Apply(c)), side == 0 ? 10f / 9 : 1, hint: _symbols ? flick : KeyboardSymbols.For(c),
+                        longAction: (_symbols ? flick : KeyboardSymbols.For(c)) is { } symbol ? () => InputSymbol(symbol) : null);
                 if (char.IsLetter(c)) _letters.Add((key, c));
             }
-            if (shortRow) AddKey(line, "⌫", () => Special(0x08), _symbols ? 1 : 1.5f, description: "削除、長押しで連続削除", repeat: true);
+            if (shortRow)
+            {
+                if (extra && r == 1) AddKey(line, "", () => { }, side, description: "");
+                else AddKey(line, "⌫", () => Special(0x08), _symbols ? side : 1.5f, description: "削除、長押しで連続削除", repeat: true);
+            }
             _keyRows.AddView(line);
         }
         BuildControlRow(54);
@@ -339,7 +371,7 @@ public sealed partial class KeyboardService : InputMethodService
         // 左の操作列: 数字・左移動・配列切替・文字種
         AddSideKey(left, "戻す", Undo, description: "元に戻す（未確定は取消、確定後は Ctrl+Z）");
         AddSideKey(left, "←", () => Special(0x25), description: "左へ移動");
-        AddSideKey(left, _symbols ? "五段" : "記号", () => { _symbols = !_symbols; BuildKeyRows(); Status(); }, description: _symbols ? "GODAN配列に戻る" : "数字・記号テンキーへ切り替える", longAction: ShowExtraSymbols);
+        AddSideKey(left, _symbols ? "五段" : "記号", () => { _symbols = !_symbols; BuildKeyRows(); Status(); }, description: _symbols ? "GODAN配列に戻る" : "数字・記号テンキーへ切り替える", longAction: ShowExtraSymbols, hint: _symbols ? null : "▴", flickThreshold: Dp(GodanKeyboard.FlickThresholdDp));
         _shift = AddSideKey(left, "⇧", () => { _shiftState.Toggle(); Status(); }, description: "Shift、2回押すと大文字固定");
         _mode = AddSideKey(left, "かな/英", ToggleGodanMode, description: "かな/英、自動判別と英語専用モードを切り替える", longAction: ShowCharacterModes, hint: "▴", longPressEnabled: false);
 
@@ -361,11 +393,74 @@ public sealed partial class KeyboardService : InputMethodService
         AddSideKey(right, "↵", () => Special(0x0D), description: "確定・改行", height: 100);
     }
 
+    // 12キーかな: 3列4行のかなキー。かなの判定は Core に渡すので、ここでは配列とタッチだけを持つ。
+    private void BuildKana12Rows()
+    {
+        if (_keyRows == null) return;
+        var main = new LinearLayout(this) { Orientation = Orientation.Horizontal, BaselineAligned = false };
+        var left = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        var center = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        var right = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        main.AddView(left, new LinearLayout.LayoutParams(0, -1, 1));
+        main.AddView(center, new LinearLayout.LayoutParams(0, -1, 4));
+        main.AddView(right, new LinearLayout.LayoutParams(0, -1, 1));
+        _keyRows.AddView(main, new LinearLayout.LayoutParams(-1, -1));
+
+        AddSideKey(left, "戻す", Undo, description: "元に戻す");
+        AddSideKey(left, "←", () => Special(0x25), description: "左へ移動");
+        AddSideKey(left, "かな/英", ToggleGodanMode, description: "かな入力と英字入力を切り替える", longAction: ShowCharacterModes, hint: "▴", longPressEnabled: false);
+        AddSideKey(left, _symbols ? (_english ? "英字" : "かな") : "123", () =>
+            {
+                _symbols = !_symbols; BuildKeyRows(); Status();
+            },
+            description: _symbols ? (_english ? "英字配列に戻る" : "かな配列に戻る") : "数字・記号配列へ切り替える");
+
+        foreach (var row in _symbols ? Kana12Keyboard.SymbolRows : _english ? Kana12Keyboard.LatinRows : Kana12Keyboard.Rows)
+        {
+            var line = new LinearLayout(this) { BaselineAligned = false };
+            foreach (var model in row)
+            {
+                if (model is null) line.AddView(new View(this), new LinearLayout.LayoutParams(0, -1, 1));
+                else AddKana12Key(line, model);
+            }
+            center.AddView(line, new LinearLayout.LayoutParams(-1, 0, 1));
+        }
+
+        AddSideKey(right, "⌫", () => Special(0x08), description: "削除、長押しで連続削除", repeat: true);
+        AddSideKey(right, "→", () => Special(0x27), description: "右へ移動");
+        if (_english) AddSideKey(right, "⇧", () => { _shiftState.Toggle(); Status(); }, description: "大文字・小文字を切り替える");
+        AddSideKey(right, "空白", InputSpace, description: "空白・変換");
+        // 英字面では右列のキーをすべて同高にする（かな面では確定キーを2段分にする）。
+        AddSideKey(right, "↵", () => Special(0x0D), description: "確定・改行", height: _english ? 50 : 100);
+    }
+
+    private void AddKana12Key(LinearLayout row, GodanKey model)
+    {
+        var key = new Button(this) { Text = model.Label, TextSize = 20, ContentDescription = Kana12Keyboard.Describe(model) };
+        key.SetSingleLine(true);
+        MobileStyle.KeyboardKey(key);
+        var frame = new FrameLayout(this);
+        frame.AddView(key, new FrameLayout.LayoutParams(-1, -1));
+        static string? Hint(GodanAction? action) => action is { Hint: true } ? action.Label : null;
+        AddGodanHint(frame, Hint(model.Up), GravityFlags.Top | GravityFlags.CenterHorizontal, 0, 2, 0, 0);
+        AddGodanHint(frame, Hint(model.Down), GravityFlags.Bottom | GravityFlags.CenterHorizontal, 0, 0, 0, 2);
+        AddGodanHint(frame, Hint(model.Left), GravityFlags.Left | GravityFlags.CenterVertical, 6, 0, 0, 0);
+        AddGodanHint(frame, Hint(model.Right), GravityFlags.Right | GravityFlags.CenterVertical, 0, 0, 6, 0);
+        var indicate = AddFlickIndicator(key);
+        var touch = new FlickTouch(model, direction => InputKana12(model, direction), _pressOrder, Dp(GodanKeyboard.FlickThresholdDp),
+            () => { indicate(null); _godanPopup?.Hide(); },
+            directionChanged: direction => { indicate(model.Action(direction ?? GodanDirection.Tap) == null ? null : direction); _godanPopup?.Show(model, key, direction); },
+            pressStarted: () => _godanPopup?.Show(model, key));
+        _flickTouches.Add(touch); key.SetOnTouchListener(touch);
+        key.Click += (_, _) => { _pressOrder.BeforePress(); touch.Cancel(); InputKana12(model, GodanDirection.Tap); };
+        row.AddView(frame, new LinearLayout.LayoutParams(0, -1, 1));
+    }
+
     private Button AddSideKey(LinearLayout column, string label, Action action, int height = 50,
-        string? description = null, bool repeat = false, Action? longAction = null, string? hint = null, bool longPressEnabled = true)
+        string? description = null, bool repeat = false, Action? longAction = null, string? hint = null, bool longPressEnabled = true, int flickThreshold = 0)
     {
         var row = new LinearLayout(this) { BaselineAligned = false };
-        var key = AddKey(row, label, action, height: height, description: description, repeat: repeat, longAction: longAction, hint: hint, longPressEnabled: longPressEnabled);
+        var key = AddKey(row, label, action, height: height, description: description, repeat: repeat, longAction: longAction, hint: hint, longPressEnabled: longPressEnabled, flickThreshold: flickThreshold);
         row.GetChildAt(0)!.LayoutParameters!.Height = -1;
         column.AddView(row, new LinearLayout.LayoutParams(-1, 0, height));
         return key;
@@ -376,7 +471,7 @@ public sealed partial class KeyboardService : InputMethodService
         if (_keyRows == null) return;
         var controls = new LinearLayout(this) { BaselineAligned = false };
         var godanSymbols = _symbols && _layoutMode == GodanLayout;
-        AddKey(controls, _symbols ? (godanSymbols ? "五段" : "ABC") : "123", () => { _symbols = !_symbols; BuildKeyRows(); Status(); }, height: height, description: godanSymbols ? "GODAN配列に戻る" : "数字・記号と英字配列を切り替える", longAction: ShowExtraSymbols);
+        AddKey(controls, _symbols ? (godanSymbols ? "五段" : "ABC") : "123", () => { _extraSymbols = false; _symbols = !_symbols; BuildKeyRows(); Status(); }, height: height, description: godanSymbols ? "GODAN配列に戻る" : "数字・記号と英字配列を切り替える", longAction: ShowExtraSymbols, hint: _symbols ? null : "▴", flickThreshold: Dp(GodanKeyboard.FlickThresholdDp));
         _mode = AddKey(controls, "日英", ToggleMode, height: height, description: "英語専用モードに切り替える", hint: "▴", longAction: ShowCharacterModes, longPressEnabled: false);
         _punctuation = AddKey(controls, ",", () => Input(_punctuationInput), height: height, hint: ".", longAction: () => Input(_punctuationAlternate));
         _punctuationHint = (TextView)((FrameLayout)_punctuation.Parent!).GetChildAt(1)!;
@@ -507,13 +602,31 @@ public sealed partial class KeyboardService : InputMethodService
         Status();
     }
 
+    private void InputKana12(GodanKey key, GodanDirection direction)
+    {
+        if (key.Action(direction) is not { } action) return;
+        _clipboardSuggestion.Dismiss();
+        var shift = _shiftState.Active;
+        _shiftState.Consume();
+        if (_restricted)
+        {
+            if (action.Kind == GodanActionKind.Punctuation) CurrentInputConnection?.CommitText(action.Input, 1);
+            return;
+        }
+        _predictionPrefix = "";
+        Queue(() => _session?.Kana12Input(key, direction, shift));
+        Status();
+    }
+
     private void ToggleGodanMode()
     {
         if (_restricted || !_ready) return;
         _predictionPrefix = "";
         _english = !_english;
+        _symbols = false;
         var english = _english;
         Queue(() => _session?.SetEnglish(english));
+        if (_layoutMode == Kana12Layout) BuildKeyRows();
         Status();
     }
 
@@ -529,16 +642,16 @@ public sealed partial class KeyboardService : InputMethodService
     }
 
     private int Dp(int pixels) => MobileStyle.Dp(this, pixels);
-    private Button AddKey(LinearLayout row, string label, Action action, float weight = 1, int height = 54, string? description = null, bool repeat = false, string? hint = null, Action? longAction = null, bool longPressEnabled = true)
+    private Button AddKey(LinearLayout row, string label, Action action, float weight = 1, int height = 54, string? description = null, bool repeat = false, string? hint = null, Action? longAction = null, bool longPressEnabled = true, int flickThreshold = 0)
     {
         var key = new Button(this) { Text = label, TextSize = label.Length > 1 ? 13 : 20, ContentDescription = description ?? label };
         key.SetSingleLine(true);
-        MobileStyle.KeyboardKey(key, function: label is "⇧" or "⌫" or "↵" or "←" or "→" or "ABC" or "123" or "日英" or "空白" or "全消去" or "五段" or "QWERTY" or "戻す" or "記号" or "かな/英"); Action invoke = () => { action(); if (label != "⇧") { _shiftState.Consume(); Status(); } };
+        MobileStyle.KeyboardKey(key, function: label is "⇧" or "⌫" or "↵" or "←" or "→" or "ABC" or "123" or "日英" or "空白" or "全消去" or "五段" or "QWERTY" or "戻す" or "記号" or "かな/英" or "かな"); Action invoke = () => { action(); if (label != "⇧") { _shiftState.Consume(); Status(); } };
         key.Click += (_, _) => { _pressOrder.BeforePress(); invoke(); };
         {
             var touch = new KeyTouch(_main!, invoke, repeat, _pressOrder, ViewConfiguration.Get(this)!.ScaledTouchSlop,
                 longAction == null ? null : () => { _predictionPrefix = ""; _pendingLetterTouch = null; longAction(); _shiftState.Consume(); Status(); },
-                label.Length == 1 && label[0] is >= 'a' and <= 'z' ? CaptureLetterTouch : null, hint == null ? 0 : Dp(24), longPressEnabled);
+                label.Length == 1 && label[0] is >= 'a' and <= 'z' ? CaptureLetterTouch : null, hint == null ? flickThreshold : Dp(24), longPressEnabled);
             _touches.Add(touch); key.SetOnTouchListener(touch);
         }
         View cell = key;
@@ -609,7 +722,8 @@ public sealed partial class KeyboardService : InputMethodService
                 contextEvaluator: godan ? null : ContextEvaluatorForEditor(allowLearning), coherentRomanReview: !godan,
                 reviewAtTypingPause: !godan, timing: TimingForEditor(allowLearning && personalCandidatesAllowed),
                 enableTypoCorrection: !godan, godanInput: godan, allowReadOnlyFeatures: readOnlyFeaturesAllowed,
-                godanEvaluator: godan ? ContextEvaluatorForEditor(readOnlyFeaturesAllowed) : null);
+                godanEvaluator: godan ? ContextEvaluatorForEditor(readOnlyFeaturesAllowed) : null,
+                kana12Input: _layoutMode == Kana12Layout);
             _session.SetEnglish(english);
         }); Status();
     }
@@ -634,7 +748,11 @@ public sealed partial class KeyboardService : InputMethodService
 
     internal void OnLayoutPreferenceChanged() => _main?.Post(ApplyLayoutPreference);
 
-    private int ReadLayout() => _layoutPreferences?.GetInt("layout-mode", QwertyLayout) == GodanLayout ? GodanLayout : QwertyLayout;
+    private int ReadLayout()
+    {
+        var mode = _layoutPreferences?.GetInt("layout-mode", Kana12Layout) ?? Kana12Layout;
+        return mode is >= QwertyLayout and <= Kana12Layout ? mode : Kana12Layout;
+    }
     private void ShowKeyboardSettings()
     {
         var scroll = new ScrollView(this);
@@ -659,7 +777,7 @@ public sealed partial class KeyboardService : InputMethodService
             }
             list.AddView(row);
         }
-        Row("配列", ["QWERTY", "GODAN"], _layoutMode, mode =>
+        Row("配列", ["QWERTY", "GODAN", "かなフリック"], _layoutMode, mode =>
         {
             _layoutPreferences!.Edit()!.PutInt("layout-mode", mode)!.Apply();
             ApplyLayoutPreference();
@@ -686,7 +804,7 @@ public sealed partial class KeyboardService : InputMethodService
         if (_layoutMode == mode) return;
         FinishInputComposition();
         _layoutMode = mode;
-        _godanEnabled = mode == GodanLayout;
+        _godanEnabled = mode is GodanLayout or Kana12Layout;
         _symbols = false;
         ConfigureInput(CurrentInputEditorInfo, restarting: true);
         ApplyHandLayout();
@@ -807,13 +925,25 @@ public sealed partial class KeyboardService : InputMethodService
         _predictionPrefix = key == 0x08 && _predictionPrefix.Length > 0 ? _predictionPrefix[..^1] : "";
         if (_restricted)
         {
-            if (key == 0x08) CurrentInputConnection?.DeleteSurroundingTextInCodePoints(1, 0);
+            if (key == 0x08) DeleteBackward(CurrentInputConnection, 1);
             else if (key == 0x0D) Enter();
             else if (key is 0x25 or 0x27) MoveCursor(key == 0x25 ? Keycode.DpadLeft : Keycode.DpadRight);
             return;
         }
         if (key == 0x0D && _choosingBrackets && _symbols) { _symbols = false; BuildKeyRows(); Status(); }
         Queue(() => _session?.Key(key, shift: shift));
+    }
+
+    private static void DeleteBackward(IInputConnection? editor, int count)
+    {
+        if (editor == null) return;
+        var selected = editor.GetSelectedText(GetTextFlags.None);
+        if (selected != null && selected.ToString()?.Length > 0)
+        {
+            editor.CommitText("", 1);
+            return;
+        }
+        editor.DeleteSurroundingTextInCodePoints(count, 0);
     }
     private void Queue(Action action)
     {
@@ -901,7 +1031,7 @@ public sealed partial class KeyboardService : InputMethodService
                 if (_preeditActive) editor.SetComposingText("", 1);
                 editor.FinishComposingText(); _preeditActive = false;
             }
-            else if (operation == 3) editor.DeleteSurroundingTextInCodePoints(int.Parse(text), 0);
+            else if (operation == 3) DeleteBackward(editor, int.Parse(text));
             else if (operation == 4) Enter();
             else if (operation == 7) { editor.CommitText(text, 1); _preeditActive = false; MoveCursor(Keycode.DpadLeft); }
             else if (operation is 5 or 6) MoveCursor(operation == 5 ? Keycode.DpadLeft : Keycode.DpadRight);
@@ -936,6 +1066,8 @@ public sealed partial class KeyboardService : InputMethodService
                 ? "c:" + string.Join('\0', view.Candidates) + "\u0001" + view.SelectedIndex
                 : "p:" + suggestion;
         signature += "\u0002" + view?.Typed + "\u0003" + string.Join('\0', view?.Predictions ?? []);
+        // zenzの適用でTextだけが変わると、候補ボタンが古いviewを保持したままでタップが無視される。
+        signature += "\u0004" + view?.Text + "\u0005" + (_session?.LastZenzConversion is not null);
         if (_candidateSignature == signature) return;
         _candidateSignature = signature;
         _candidates?.RemoveAllViews();
@@ -1003,7 +1135,7 @@ public sealed partial class KeyboardService : InputMethodService
     {
         if (_mode == null || _restricted) return;
         var popup = new PopupMenu(this, _mode);
-        var symbols = new[] { "*", "=", "(", ")", "[", "]", "{", "}", "\\", "<", ">", "^", "|", "~" };
+        var symbols = KeyboardSymbols.Extra;
         for (var i = 0; i < symbols.Length; i++) popup.Menu!.Add(0, i, i, symbols[i]);
         popup.MenuItemClick += (_,e) => Input(symbols[e.Item!.ItemId][0]);
         popup.Show();
@@ -1152,6 +1284,9 @@ public sealed partial class KeyboardService : InputMethodService
             _clipboardButton.Enabled = _clipboardAllowed;
             _clipboardButton.Visibility = !_clipboardAllowed || _shownView is { Candidates.Count: > 0 } ? ViewStates.Gone : ViewStates.Visible;
         }
+        if (_zenzReject != null)
+            _zenzReject.Visibility = !_restricted && _session?.LastZenzConversion is not null
+                ? ViewStates.Visible : ViewStates.Gone;
         if (_mode != null)
         {
             var pending = !_restricted && !_english && !_choosingBrackets && !string.IsNullOrEmpty(_shownView?.Text);

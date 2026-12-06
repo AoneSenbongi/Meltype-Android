@@ -17,6 +17,8 @@ public sealed partial class CompositionController
     private readonly Dictionary<string, string> _romanRepairs = new(StringComparer.Ordinal);
     private long _romanDeadline;
     private string? _modelBoundaryPrefix, _modelBoundarySuffix;
+    // 利用者が適用済みのzenz変換を取り消したあと、この未確定入力では変換・誤字の自動適用を再開しない (確定で解消)。
+    private bool _zenzRejected;
     public bool ContextEvaluationPending => _romanEvaluation?.Pending == true || _romanRequest is not null;
     private bool _romanPartial, _romanFinal;
     private string? _candidateCommitText;
@@ -39,12 +41,29 @@ public sealed partial class CompositionController
         _romanNeedsConversion=false; _romanKanaPhase=false; _romanCorrectedReading=null; _romanCorrectedRaw=null; _romanRepairs.Clear(); _romanDeadline=0;
         _romanCandidates = [];
         _romanReadings.Clear();
+        AppliedZenzConversion = null;
         _romanKey = _romanRaw = _romanBaseline = _romanResult = _romanCommitSuffix = _romanSurrounding = null;
         _modelBoundaryPrefix = _modelBoundarySuffix = null; _romanPartial = false; _romanFinal = false;
     }
 
+    /// <summary>
+    /// 利用者が適用済みのzenz変換を否定した。表示を適用前の基準 (通常の変換結果) へ戻す。
+    /// 同じ入力状態の再評価は要求済みとして記憶しているので、取り消した変換がそのまま再適用されることはない。
+    /// </summary>
+    public bool RejectAppliedZenzConversion()
+    {
+        if (AppliedZenzConversion is null || _converting || _modeByKey || _predictionIndex >= 0 ||
+            _text.IsEmpty || _text.Mode != DisplayMode.Auto || !RomanAnchorCurrent) return false;
+        _romanResult = null;
+        AppliedZenzConversion = null;
+        _zenzRejected = true;
+        UpdateView();
+        return true;
+    }
+
     private bool RequestRomanEvaluation(string baseline, bool final = false, bool keepTail = false, string? rawOverride = null)
     {
+        if (_zenzRejected) { ResetRomanEvaluation(); return false; }
         var raw = rawOverride ?? _text.Raw;
         if ((_romanEvaluation is null && !_options.RuleBasedRomanReview) || _romanCorrector is null || !_options.LiveConversion() ||
             (_options.RuleBasedRomanReview && !_options.CorrectTypos()) ||
@@ -224,7 +243,13 @@ public sealed partial class CompositionController
             if(_romanKanaPhase)
             {
                 var reading=_romanCorrectedReading ?? _detector.Romaji.ConvertLenient(_romanRaw,true);
-                if(CanAlignNeuralResult(reading,result))_romanResult=result;
+                if(CanAlignNeuralResult(reading,result))
+                {
+                    _romanResult=result;
+                    // 基準から変わった適用済みの変換 (誤字訂正の後段変換を含む) を評価の対象にする。
+                    AppliedZenzConversion = _romanBaseline is { } baseline && result != baseline
+                        ? new ZenzAppliedConversion(reading, result, baseline) : null;
+                }
             }
             else
             {
@@ -233,6 +258,10 @@ public sealed partial class CompositionController
                 _romanResult=_modelBoundaryPrefix is not null ?
                     (_modelBoundaryPrefix+result+_modelBoundarySuffix==_romanBaseline?null:_romanBaseline):
                     result==_romanBaseline?_romanResult??result:result;
+                // 誤字訂正の適用も評価の対象にする (×で基準へ戻す、別の案へ直接変更できる)。
+                AppliedZenzConversion = _modelBoundaryPrefix is null && _romanCorrectedReading is { } corrected &&
+                    _romanBaseline is { } baseline && result != baseline
+                    ? new ZenzAppliedConversion(corrected, result, baseline) : null;
                 if(_romanNeedsConversion && result!=_romanBaseline && _romanCorrectedReading is { } reading)
                 {
                     _romanNeedsConversion=false;
@@ -368,15 +397,28 @@ public sealed partial class CompositionController
         var raw = _text.Raw;
         var english = _text.IsAlphanumericAt(final: false);
         if (_converting) Learn();
-        ResetRomanEvaluation();
+        // 適用済みのzenz変換の肯定は、記録が残ったまま CommitText 内で判定する。
         CommitText(text, english, raw, chosen: true, preserveText: true);
         UpdateView();
+    }
+
+    /// <summary>
+    /// 適用済みのzenz変換を、利用者がそのまま確定した (表示を変えずに受け入れた) 場合の肯定として学習へ渡す。
+    /// ×での否定・別候補の選択と対になり、呼び出し側の確定経路で記録の有無を判定する。
+    /// </summary>
+    private void LearnAcceptedZenzConversion(ZenzAppliedConversion accepted)
+    {
+        if (!RomanReviewCurrent) return;
+        _options.ConversionLearning?.Invoke(new ConversionLearningSample(
+            [new ConversionClause(accepted.Reading, accepted.Text)], ExplicitChoice: true, Complete: true));
     }
 
     private void FinishRomanCommit(bool useResult)
     {
         var suffix = _romanCommitSuffix ?? "";
         var text = useResult && RomanReviewCurrent ? RomanDisplay : RomanAnchorCurrent ? _romanBaseline! + RomanTail : CurrentDisplay(false);
+        // 確定の保留が完了して適用済みの変換をそのまま確定するときも肯定として数える。
+        if (useResult && AppliedZenzConversion is { } pending) LearnAcceptedZenzConversion(pending);
         ResetRomanEvaluation();
         // Automatic inference is not an explicit language choice or correction example.
         CommitText(text + suffix, english: !IsJapaneseText(text), chosen: true, preserveText: true);

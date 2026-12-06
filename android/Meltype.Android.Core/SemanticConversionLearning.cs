@@ -4,10 +4,11 @@ using Meltype.Composition;
 namespace Meltype.AndroidCore;
 
 // A bounded preference prior, combined with the model's sentence-conditioned log probability.
+// Entries carry both accepted (Count) and rejected (Negative) selections of the same reading and surface.
 public sealed class SemanticConversionLearning(string path, IContextEvaluator evaluator, IContextScorer scorer,
     Func<bool> enabled, Func<string, IReadOnlyList<string>> candidates) : IContextEvaluator
 {
-    sealed record Entry(string Reading, string Text, int Count);
+    sealed record Entry(string Reading, string Text, int Count, int Negative);
     sealed record Store(int Version, Entry[] Entries);
     readonly object gate = new();
     List<Entry>? entries;
@@ -21,7 +22,8 @@ public sealed class SemanticConversionLearning(string path, IContextEvaluator ev
             if (new FileInfo(path) is { Exists: true, Length: <= 262144 } &&
                 JsonSerializer.Deserialize<Store>(File.ReadAllText(path)) is { Version: 1, Entries: { Length: <= 256 } stored })
                 return entries = stored.Where(e => e is not null && e.Reading is not null && e.Text is not null &&
-                    ReadingValid(e.Reading) && TextValid(e.Text) && e.Count is >= 1 and <= 1000)
+                    ReadingValid(e.Reading) && TextValid(e.Text) && e.Count is >= 0 and <= 1000 && e.Negative is >= 0 and <= 1000 &&
+                    (e.Count > 0 || e.Negative > 0))
                     .GroupBy(e => (e.Reading, e.Text)).Select(g => g.First()).ToList();
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException) { }
@@ -40,46 +42,90 @@ public sealed class SemanticConversionLearning(string path, IContextEvaluator ev
             if (!enabled()) return true;
             var current = Entries();
             var previous = current.FirstOrDefault(e => e.Reading == reading && e.Text == text);
-            var next = current.Where(e => e != previous).Append(new Entry(reading, text, Math.Min(1000, (previous?.Count ?? 0) + 1))).TakeLast(256).ToList();
-            var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try
-            {
-                Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
-                File.WriteAllText(temporary, JsonSerializer.Serialize(new Store(1, next.ToArray())));
-                if (!enabled()) return true;
-                File.Move(temporary, path, true);
-                entries = next;
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+            var next = current.Where(e => e != previous).Append(new Entry(reading, text,
+                Math.Min(1000, (previous?.Count ?? 0) + 1), previous?.Negative ?? 0)).TakeLast(256).ToList();
+            Write(next);
         }
         return true;
+    }
+
+    // 利用者がzenzの適用済み変換を否定した (取り消しボタンまたは別の候補)。同じ読みと表記の組に不利な評価を積む。
+    public void Disprefer(string reading, string text)
+    {
+        if (!enabled() || !ReadingValid(reading) || !TextValid(text)) return;
+        lock (gate)
+        {
+            if (!enabled()) return;
+            var current = Entries();
+            var previous = current.FirstOrDefault(e => e.Reading == reading && e.Text == text);
+            var next = current.Where(e => e != previous).Append(new Entry(reading, text,
+                previous?.Count ?? 0, Math.Min(1000, (previous?.Negative ?? 0) + 1))).TakeLast(256).ToList();
+            Write(next);
+        }
+    }
+    private void Write(List<Entry> next)
+    {
+        var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+            File.WriteAllText(temporary, JsonSerializer.Serialize(new Store(1, next.ToArray())));
+            if (!enabled()) return;
+            File.Move(temporary, path, true);
+            entries = next;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
     public async Task<string?> EvaluateAsync(ContextRequest request, CancellationToken cancellation)
     {
         if (cancellation.IsCancellationRequested) return null;
-        if (!enabled() || !request.KanaConversion || !ReadingValid(request.Reading))
+        if (!enabled() || !request.KanaConversion && !request.RomanTypo || !ReadingValid(request.Reading))
             return await evaluator.EvaluateAsync(request, cancellation).ConfigureAwait(false);
         Entry[] preferences;
+        List<Entry> rejected;
+        bool disabled;
         lock (gate)
         {
-            preferences = enabled() ? Entries().Where(e => e.Reading == request.Reading).OrderByDescending(e => e.Count).Take(2).ToArray() : [];
+            disabled = !enabled();
+            if (disabled) { preferences = []; rejected = []; }
+            else
+            {
+                var reading = Entries().Where(e => e.Reading == request.Reading).ToArray();
+                preferences = reading.Where(e => e.Count > 0).OrderByDescending(e => e.Count).Take(2).ToArray();
+                rejected = reading.Where(e => e.Negative > 0).ToList();
+            }
         }
-        if (preferences.Length == 0) return await evaluator.EvaluateAsync(request, cancellation).ConfigureAwait(false);
+        if (disabled) return await evaluator.EvaluateAsync(request, cancellation).ConfigureAwait(false);
         var baseline = request.Candidates[0];
         try
         {
-            var available = candidates(request.Reading);
-            preferences = preferences.Where(e => available.Contains(e.Text) && ZenzCandidateRules.AllowsCandidate(request, e.Text)).ToArray();
-            if (preferences.Length == 0) return await evaluator.EvaluateAsync(request, cancellation).ConfigureAwait(false);
-            var choices = new[] { baseline }.Concat(preferences.Select(e => e.Text)).Concat(available)
-                .Where(c => ZenzCandidateRules.AllowsCandidate(request, c)).Distinct(StringComparer.Ordinal).Take(3).ToArray();
+            // 誤字訂正の要求は要求に載った案だけを比較し、かな漢字変換の要求は通常の候補空間から集める。
+            var available = request.KanaConversion ? candidates(request.Reading) : request.Candidates;
+            bool Usable(string candidate) => request.KanaConversion
+                ? ZenzCandidateRules.AllowsCandidate(request, candidate)
+                : request.Candidates.Contains(candidate, StringComparer.Ordinal);
+            preferences = preferences.Where(e => available.Contains(e.Text) && Usable(e.Text)).ToArray();
+            // 否定した表記は、通常の候補一覧に無くても採点に残して不利を反映する (表示されていた実績のある表記だから)。
+            var rejectedTexts = rejected.Select(e => e.Text)
+                .Where(t => t != baseline && Usable(t)).Distinct(StringComparer.Ordinal).Take(2).ToArray();
+            if (preferences.Length == 0 && rejectedTexts.Length == 0)
+                return await evaluator.EvaluateAsync(request, cancellation).ConfigureAwait(false);
+            var choices = new[] { baseline }.Concat(preferences.Select(e => e.Text)).Concat(rejectedTexts).Concat(available)
+                .Where(Usable).Distinct(StringComparer.Ordinal)
+                .Take(rejectedTexts.Length > 0 ? 5 : 3).ToArray();
             if (choices.Length < 2) return baseline;
             var scores = await scorer.ScoreAsync(request, choices, cancellation).ConfigureAwait(false);
             if (cancellation.IsCancellationRequested) return null;
             if (!enabled() || scores is null || scores.Count != choices.Length || scores.Any(s => !double.IsFinite(s))) return baseline;
             var best = 0;
-            double Weighted(int index) => scores[index] + Math.Min(Math.Log(1 + (preferences.FirstOrDefault(e => e.Text == choices[index])?.Count ?? 0)), 1);
+            double Weighted(int index)
+            {
+                var entry = preferences.FirstOrDefault(e => e.Text == choices[index]) ?? rejected.FirstOrDefault(e => e.Text == choices[index]);
+                var bonus = Math.Min(Math.Log(1 + (entry?.Count ?? 0)), 1);
+                var penalty = Math.Min(Math.Log(1 + (entry?.Negative ?? 0)), 1);
+                return scores[index] + bonus - penalty;
+            }
             for (var i = 1; i < choices.Length; i++) if (Weighted(i) > Weighted(best)) best = i;
             return choices[best];
         }

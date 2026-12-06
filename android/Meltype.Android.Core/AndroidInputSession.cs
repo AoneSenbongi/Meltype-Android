@@ -29,6 +29,9 @@ public sealed class AndroidInputSession : ICompositionHost
     private string? _displayedText, _displayedRaw;
     private bool _english;
     public bool English => _english;
+    private GodanKey? _kana12CycleKey;
+    private int _kana12CycleIndex;
+    private long _kana12CycleAt;
     private readonly PersonalTypoLearning? _typoLearning;
     private readonly SemanticConversionLearning? _conversionLearning;
     public GodanCompositionState? GodanState { get; }
@@ -95,10 +98,11 @@ public sealed class AndroidInputSession : ICompositionHost
         Func<string?>? clipboard = null, Func<(string? Before, string? After)>? surrounding = null, string? stateDirectory = null,
         IContextEvaluator? contextEvaluator = null, bool coherentRomanReview = false,
         bool reviewAtTypingPause = false, Func<long>? clock = null, Action<TypingTimingEvent>? timing = null,
-        bool enableTypoCorrection = true, bool godanInput = false, bool allowReadOnlyFeatures = false, IContextEvaluator? godanEvaluator = null)
+        bool enableTypoCorrection = true, bool godanInput = false, bool allowReadOnlyFeatures = false, IContextEvaluator? godanEvaluator = null,
+        bool kana12Input = false)
     {
-        if (godanInput) { learningAllowed = false; contextEvaluator = null; enableTypoCorrection = false; coherentRomanReview = false; }
-        GodanState = godanInput ? new() : null;
+        if (godanInput || kana12Input) { learningAllowed = false; contextEvaluator = null; enableTypoCorrection = false; coherentRomanReview = false; }
+        GodanState = godanInput || kana12Input ? new() : null;
         _godanRanking = godanInput && godanEvaluator is not null ? new(godanEvaluator) : null;
         _clock = clock ?? (() => Environment.TickCount64);
         _timing = learningAllowed ? timing : null;
@@ -126,14 +130,15 @@ public sealed class AndroidInputSession : ICompositionHost
         var detector = CompositionDetector.CreateDefault();
         if (learningAllowed && preferences().LearningEnabled) detector.Memory = languages;
         var predictor = new Predictor(new PhraseHistory(StateFile("phrase-history.tsv")), userDictionary?.CompositionDictionary, null);
+        ClauseBoundaryHistory? clauseBoundaries = StateFile("clause-boundaries.json") is { } boundaryFile ? new(boundaryFile) : null;
         IContextEvaluator? controllerEvaluator = (IContextEvaluator?)_conversionLearning ?? contextEvaluator;
         if (controllerEvaluator is not null && _timing is not null) controllerEvaluator = new TimedContextEvaluator(controllerEvaluator, _timing, _clock);
         _controller = new CompositionController(_gate, detector, converter, this,
-            new CompositionOptions { DeleteKanaCharacter = godanInput, ContextEvaluator = controllerEvaluator, ConversionLearning = sample => _conversionLearning?.Observe(sample) == true, ContextDebounceMs = 0, ContextOnClauseChange = true, ContextDisplayOnly = true, ContextKanaConversion = true, LearnedRomajiFix = raw => _typoLearning?.Find(raw), ShiftArrowsConvertAutoEnglish = true, FullWidthCommaPeriod = true, Comma = () => preferences().Comma[0],
+            new CompositionOptions { DeleteKanaCharacter = godanInput || kana12Input, KanaInput = () => kana12Input, ContextEvaluator = controllerEvaluator, ConversionLearning = sample => _conversionLearning?.Observe(sample) == true, ContextDebounceMs = 0, ContextOnClauseChange = true, ContextDisplayOnly = true, ContextKanaConversion = true, LearnedRomajiFix = raw => _typoLearning?.Find(raw), ShiftArrowsConvertAutoEnglish = true, FullWidthCommaPeriod = true, Comma = () => preferences().Comma[0],
                 TouchRomajiAlternatives = raw => learningAllowed && preferences().LearningEnabled ? _touchInput.Alternatives(raw) : [],
                 RuleBasedRomanReview = enableTypoCorrection && contextEvaluator is null, CoherentRomanReview = coherentRomanReview, ReviewAtTypingPause = _pauseReview,
                 Period = () => preferences().Period[0], LearningEnabled = () => learningAllowed && preferences().LearningEnabled, LiveConversion = () => true, LiveConversionMinLength = 2,
-                Candidates = BuiltInCandidates.Value,
+                Candidates = BuiltInCandidates.Value, ClauseBoundaries = clauseBoundaries,
                 Predictor = predictor, Languages = languages,
                 Predictions = () => (learningAllowed && preferences().LearningEnabled || allowReadOnlyFeatures) && preferences().Predictions,
                 Learning = () => learningAllowed && preferences().LearningEnabled,
@@ -291,8 +296,8 @@ public sealed class AndroidInputSession : ICompositionHost
         _character = character;
         if (_english) { Replay(new KeyEvent(code, 0, false, false, false, NextTime())); _character = null; return; }
         // Scope the modifier to this arrow so it cannot affect later characters.
-        var resize = shift && code is 0x25 or 0x27;
-        if (resize) PumpKey(0x10, false);
+        var holdShift = shift && (code is 0x25 or 0x27 || Meltype.Detection.KanaDetector.IsKanaKey(code));
+        if (holdShift) PumpKey(0x10, false);
         _clipboardReadAllowed = code is 0x20 or 0x1C;
         _clipboardRead = false; _clipboardValue = null;
         try
@@ -300,7 +305,7 @@ public sealed class AndroidInputSession : ICompositionHost
             PumpKey(code, false);
             PumpKey(code, true);
         }
-        finally { if (resize) PumpKey(0x10, true); _clipboardReadAllowed = false; _clipboardValue = null; }
+        finally { if (holdShift) PumpKey(0x10, true); _clipboardReadAllowed = false; _clipboardValue = null; }
         _character = null;
     }
 
@@ -346,6 +351,56 @@ public sealed class AndroidInputSession : ICompositionHost
             }
         }, stroke);
     }
+
+    /// <summary>12キーかなの 1 打を、かな文字として Core のかな入力経路へ渡す。同じキーの連打はガラケー打ちとしてかなを送る。</summary>
+    public void Kana12Input(GodanKey key, GodanDirection direction, bool shift = false)
+    {
+        if (key.Action(direction) is not { } tapped) return;
+        var action = tapped;
+        var order = direction == GodanDirection.Tap ? Kana12Keyboard.CycleOrder(key) : null;
+        var now = Environment.TickCount64;
+        var repeat = order is { Length: > 1 } && ReferenceEquals(_kana12CycleKey, key)
+            && now - _kana12CycleAt < 1200 && _kana12CycleIndex + 1 < order.Length;
+        if (repeat) action = order![++_kana12CycleIndex];
+        else
+        {
+            _kana12CycleKey = key;
+            _kana12CycleIndex = 0;
+            _kana12CycleAt = now;
+        }
+        var stroke = new GodanStroke(key.Label, direction, action, shift);
+        EditGodan("Stroke", () =>
+        {
+            if (repeat) Key(0x08);
+            switch (action.Kind)
+            {
+                case GodanActionKind.Punctuation:
+                    if (action.Input.Length == 1) Character(action.Input[0]);
+                    break;
+                case GodanActionKind.Brackets: BeginBracketConversion(action.Input); break;
+                case GodanActionKind.SmallLarge: ToggleSmallLast(); break;
+                case GodanActionKind.CycleKana: CycleKanaVariant(); break;
+                case GodanActionKind.Dakuten: ApplyDakuten(false); break;
+                case GodanActionKind.Handakuten: ApplyDakuten(true); break;
+                default:
+                    foreach (var kana in action.Input)
+                    {
+                        if (Meltype.Detection.KanaDetector.KeyForKana(kana) is { } entry)
+                            Key(entry.Vk, null, entry.Shift);
+                        else if (char.IsAsciiLetter(kana))
+                            Character(shift ? char.ToUpperInvariant(kana) : kana);
+                        else
+                        {
+                            // 数字・記号はVKコード経由だとかな配列の文字に化ける (2→ふ 等) ため、確定して直接入れる。
+                            Commit();
+                            CommitText(kana.ToString());
+                        }
+                    }
+                    break;
+            }
+        }, stroke);
+    }
+
     public void SetInputEvent(long? timestamp, string? displayedText = null, string? displayedRaw = null)
     { _inputEventTime = timestamp; _displayedText = displayedText; _displayedRaw = displayedRaw; }
     public string RawInput => _controller.RawInput;
@@ -384,7 +439,8 @@ public sealed class AndroidInputSession : ICompositionHost
     {
         RecordTimingAction(TypingTimingKind.Commit);
         var text = _displayedRaw == _controller.RawInput && _displayedText is not null ? _displayedText : View?.Text;
-        CancelTypingPause();
+        // 適用済みのzenz変換の肯定をCommitText内で判定するため、記録を消さずに確定へ進む。
+        CancelTypingPause(preserveResult: true);
         if (text is not null) _controller.CommitDisplayed(text);
     }
 
@@ -403,6 +459,17 @@ public sealed class AndroidInputSession : ICompositionHost
     }
     public void SelectPrediction(int index) => EditGodan("SelectPrediction", () => { _touchInput.Clear(); _controller.CommitPredictionAt(index); });
     public void ForgetPrediction(int index) { _touchInput.Clear(); _controller.ForgetPredictionAt(index); }
+
+    /// <summary>zenzが今の表示へ適用した直近の変換変更。候補欄の×ボタンの表示と評価に使う。</summary>
+    public ZenzAppliedConversion? LastZenzConversion => _controller.AppliedZenzConversion;
+
+    // ×ボタン: 直前のzenz変換を否定として学習し、表示を適用前の基準へ戻す。
+    public void RejectZenzConversion()
+    {
+        if (_controller.AppliedZenzConversion is not { } applied) return;
+        _conversionLearning?.Disprefer(applied.Reading, applied.Text);
+        _controller.RejectAppliedZenzConversion();
+    }
     public string? ClipboardText
     {
         get
@@ -443,7 +510,14 @@ public sealed class AndroidInputSession : ICompositionHost
         if (selectedText is not null) index = view.Candidates.ToList().IndexOf(selectedText);
         if (index < 0 || index >= view.Candidates.Count) return;
         if (view.Converting) _controller.SelectCandidate(index);
-        else if (!_controller.SelectLiveCandidate(view.SelectedClause, view.Candidates[index])) return;
+        else
+        {
+            // ×を押す前に別の候補を選んでも、適用済みのzenz変換の否定として学習する。
+            var applied = _controller.AppliedZenzConversion;
+            if (!_controller.SelectLiveCandidate(view.SelectedClause, view.Candidates[index], view.Candidates)) return;
+            if (applied is { } conversion && conversion.Text != view.Candidates[index])
+                _conversionLearning?.Disprefer(conversion.Reading, conversion.Text);
+        }
         _controller.CommitSelectedPrefix();
     }
     public void Commit() => EditGodan("Commit", () => { _commitRaw = _controller.RawInput; if (ChoosingBrackets) CommitBracket(); else if (_freezeOnCommit && View is not null) CommitShown(); else if (!_controller.CommitVisibleEnglish()) _controller.CommitPending(); });

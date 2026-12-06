@@ -39,6 +39,33 @@ public static class CursorMovement
 }
 public static class KeyboardSymbols
 {
+    // 記号配列に置かない残りの記号。123キーの長押し・上フリックと追加の記号ページで共有する。
+    public static readonly string[] Extra = ["*", "=", "(", ")", "[", "]", "{", "}", "\\", "<", ">", "^", "|", "~"];
+    // 記号配列のキーから上フリック・長押しで入力する記号。括弧は組で入力するため含めない。
+    public static string? Flick(string label) => label switch
+    {
+        "+" => "=", "/" => "\\", "&" => "|", "#" => "^", "-" => "~", ":" => "<", ";" => ">", _ => null
+    };
+    // 数字キーのフリックで入力する記号。かな12の数字・記号面で使う。
+    public static GodanKey? NumberKey(char c)
+    {
+        static GodanAction A(string s) => new(s, s);
+        GodanKey Key(char d, string? left = null, string? up = null, string? right = null, string? down = null) =>
+            new(d.ToString(), A(d.ToString()), left is null ? null : A(left), up is null ? null : A(up), right is null ? null : A(right), down is null ? null : A(down));
+        return c switch
+        {
+            '1' => Key(c, down: "*"),
+            '2' => Key(c, "\\", "$", "^", "_"),
+            '3' => Key(c, "%", ";", "#", ":"),
+            '4' => Key(c, null, "¥", "'", "\""),
+            '5' => Key(c, "&", null, "!", "?"),
+            '6' => Key(c, "<", "=", ">", "+"),
+            '7' => Key(c, "「", "|", "」", "~"),
+            '9' => Key(c, down: "}"),
+            '0' => Key(c, "+", "/", "@", "-"),
+            _ => null
+        };
+    }
     public static string? For(char c) => c switch
     {
         >= 'a' and <= 'z' when "qwertyuiop".Contains(c) => "1234567890"["qwertyuiop".IndexOf(c)].ToString(),

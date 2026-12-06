@@ -180,6 +180,48 @@ internal static class ConversionSelectionTests
         if (input.View?.Text != "あ") throw new Exception("Resize leaked Shift to following input");
         Console.WriteLine("PASS: live/converting clause shrink/expand, repeated resize, limits, unmodified arrows and scoped Shift");
     }
+    public static void ClauseBoundaryLearningTests()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "meltype-clause-boundaries-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            // 動かさずに確定しただけでは覚えない。
+            var plain = new AndroidInputSession(new Plain(), _ => [], (_, _, _) => { }, stateDirectory: dir);
+            foreach (var c in "nihongo") plain.Character(c);
+            plain.Character(' ');
+            if (File.Exists(Path.Combine(dir, "clause-boundaries.json")))
+                throw new Exception("Unmoved clause boundaries were learned");
+
+            // Shift+矢印で動かして確定した区切りを覚える。
+            var output = "";
+            var input = new AndroidInputSession(new Plain(), _ => [], (op, text, _) => { if (op == 1) output += text; }, stateDirectory: dir);
+            foreach (var c in "nihongo") input.Character(c);
+            input.Key(0x25, shift: true);
+            if (input.View?.Clauses is not { Count: 2 } clauses || clauses[0] != "にほん" || clauses[1] != "ご")
+                throw new Exception("Shift+Left did not split the clause for learning");
+            input.Key(0x0D);
+            if (!File.Exists(Path.Combine(dir, "clause-boundaries.json")))
+                throw new Exception("Resized clause boundaries were not saved");
+
+            // 学習を許可しない入力ではファイルを作らない。
+            var locked = new AndroidInputSession(new Plain(), _ => [], (_, _, _) => { }, learningAllowed: false, stateDirectory: dir);
+            foreach (var c in "nihongo") locked.Character(c);
+            locked.Key(0x25, shift: true);
+            locked.Key(0x0D);
+            if (new ClauseBoundaryHistory(Path.Combine(dir, "clause-boundaries.json")).Count != 1)
+                throw new Exception("Learning-disabled input changed the saved boundaries");
+
+            // 次の入力で覚えた区切りが復元される。
+            var replay = new AndroidInputSession(new Plain(), _ => [], (_, _, _) => { }, stateDirectory: dir);
+            foreach (var c in "nihongo") replay.Character(c);
+            replay.Key(0x25, shift: true);
+            if (replay.View?.Clauses is not { Count: 2 } restored || restored[0] != "にほん" || restored[1] != "ご")
+                throw new Exception("Learned clause boundaries were not restored: " + string.Join("|", replay.View?.Clauses ?? []));
+        }
+        finally { Directory.Delete(dir, true); }
+        Console.WriteLine("PASS: resized clause boundaries are learned, restored on later input and skipped when learning is disabled");
+    }
     public static void MisclassifiedEnglishTests()
     {
         foreach(var word in new[]{"camera","data","open"})
@@ -209,5 +251,38 @@ internal static class ConversionSelectionTests
     {
         public string? Convert(string text)=>text;
         public IReadOnlyList<ConversionClause>? ConvertClauses(string text,string? context=null)=>[new(text,text)];
+    }
+    public static void UnreadableEnglishResizeTests()
+    {
+        // vrchatter: vrc はかなに読み直せない英語の文節。読み直せない英語との区切りも、打った元ローマ字の 1 音で動かす
+        var input = new AndroidInputSession(new Plain(), _ => [], (op, _, _) => { });
+        foreach (var c in "vrchatter") input.Character(c);
+        var initial = input.View?.Clauses;
+        if (initial == null || string.Join("|", initial) != "vrc|はって|r")
+            throw new Exception("Expected vrc|はって|r: " + string.Join("|", initial ?? []));
+        // ライブ変換の初期選択は最後の文節 (r)。← で最初の文節 (vrc) まで戻ってから Shift+→ で伸ばす
+        input.Key(0x25); input.Key(0x25);
+        input.Key(0x27, shift: true);
+        if (string.Join("|", input.View?.Clauses ?? []) != "vrcha|って|r")
+            throw new Exception("Shift+Right did not extend the unreadable English clause: " + string.Join("|", input.View?.Clauses ?? []));
+        input.Key(0x27, shift: true);
+        if (string.Join("|", input.View?.Clauses ?? []) != "vrchat|て|r")
+            throw new Exception("Second Shift+Right did not extend: " + string.Join("|", input.View?.Clauses ?? []));
+        input.Key(0x27);
+        // 「て」の次は読み直せない英語 (r): 元ローマ字ごとまとめて英語の 1 文節にする
+        input.Key(0x27, shift: true);
+        if (string.Join("|", input.View?.Clauses ?? []) != "vrchat|ter")
+            throw new Exception("Japanese clause next to unreadable English did not merge into English: " + string.Join("|", input.View?.Clauses ?? []));
+        input.Key(0x27, shift: true);
+        input.Key(0x27, shift: true);
+        // 全部英語に寄せて確定すると、打ったままの英字で入る
+        var committed = "";
+        var confirm = new AndroidInputSession(new Plain(), _ => [], (op, text, _) => { if (op == 1) committed += text; });
+        foreach (var c in "vrchatter") confirm.Character(c);
+        confirm.Key(0x25); confirm.Key(0x25);
+        confirm.Key(0x27, shift: true); confirm.Key(0x27, shift: true); confirm.Key(0x27, shift: true); confirm.Key(0x27, shift: true);
+        confirm.Key(0x0D);
+        if (committed != "vrchatter") throw new Exception("Fully English composition did not commit the typed letters: " + committed);
+        Console.WriteLine("PASS: unreadable English clause boundary moves by one typed sound and merges into English");
     }
 }

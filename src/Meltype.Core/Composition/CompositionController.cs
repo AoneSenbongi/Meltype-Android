@@ -151,6 +151,9 @@ public sealed record CompositionOptions
     /// <summary>ユーザーが選び直した変換の記録 (次から最初の候補にする)。</summary>
     public ConversionHistory? History { get; init; }
 
+    /// <summary>ユーザーが Shift+矢印で動かした文節の区切りの記録 (次から同じ区切りで変換する)。</summary>
+    public ClauseBoundaryHistory? ClauseBoundaries { get; init; }
+
     /// <summary>
     /// 読みに対する変換候補の一覧 (Windows の変換候補 API)。時間がかかることがあるので、
     /// 候補を切り替え始めたときだけ呼ぶ。null なら補助辞書の候補だけ。
@@ -378,6 +381,9 @@ public sealed partial class CompositionController
         /// <summary>ユーザーが候補を選び直したか (確定時に学習する)。</summary>
         public bool Changed { get; set; }
 
+        /// <summary>ユーザーが Shift+矢印で区切りを動かしたか (確定時に学習する)。</summary>
+        public bool Resized { get; set; }
+
         /// <summary>Windows の変換候補 API の候補を足したか。</summary>
         public bool Expanded { get; set; }
 
@@ -510,15 +516,36 @@ public sealed partial class CompositionController
         if (index < 0) return view;
         var selected = clauses[index];
         Expand(selected, corrections: false);
+        // 適用済みのzenz変換があるときは、基準・訂正案を候補の先頭に足して、押せば表示を直接変更できるようにする。
+        if (_options.ContextDisplayOnly && RomanReviewCurrent && !_romanPartial &&
+            AppliedZenzConversion is not null && RomanCandidateTexts.Count > 0)
+        {
+            var merged = RomanCandidateTexts.Concat(selected.Candidates
+                .Where(c => !RomanCandidateTexts.Contains(c, StringComparer.Ordinal))).ToList();
+            var appliedIndex = merged.IndexOf(view.Text);
+            return view with { Candidates = merged, SelectedIndex = appliedIndex >= 0 ? appliedIndex : selected.Index,
+                Clauses = clauses.Select(c => c.Text).ToList(), SelectedClause = index };
+        }
         return view with { Candidates = selected.Candidates, SelectedIndex = selected.Index,
             Clauses = clauses.Select(c => c.Text).ToList(), SelectedClause = index };
     }
 
     /// <summary>ライブ候補を選んだときに変換モードへ移り、候補文字列で選ぶ。</summary>
-    public bool SelectLiveCandidate(int clauseIndex, string text)
+    public bool SelectLiveCandidate(int clauseIndex, string text, IReadOnlyList<string>? displayedCandidates = null)
     {
         _candidateCommitText = null;
         if (!_options.ContextDisplayOnly && SelectRomanCandidate(text)) return true;
+        // 適用済みのzenz変換の案 (基準・訂正案) を押したら、その表示へ直接変更して確定する。
+        if (_options.ContextDisplayOnly && RomanReviewCurrent && !_romanPartial && AppliedZenzConversion is not null &&
+            RomanCandidateTexts.Contains(text, StringComparer.Ordinal))
+        {
+            var accepted = AppliedZenzConversion;
+            if (accepted.Text == text) LearnAcceptedZenzConversion(accepted);
+            ResetRomanEvaluation();
+            CommitText(text, english: !IsJapaneseText(text), chosen: true, preserveText: true);
+            UpdateView();
+            return true;
+        }
         if (_converting || _text.IsEmpty) return false;
         if (_options.UserDictionary?.Lookup(_text.Raw.ToLowerInvariant()).Contains(text) == true)
         {
@@ -527,7 +554,16 @@ public sealed partial class CompositionController
         }
         var clauses = BuildConversionClauses();
         if (clauseIndex < 0 || clauseIndex >= clauses.Count) return false;
-        var clause = clauses[clauseIndex]; Expand(clause);
+        var clause = clauses[clauseIndex];
+        if (_options.ContextDisplayOnly && RomanReviewCurrent && AppliedZenzConversion is not null &&
+            displayedCandidates is { Count: > 0 } && displayedCandidates.Contains(text, StringComparer.Ordinal))
+        {
+            // 表示時に組み立てた配列をそのまま使う。再Expandすると訂正候補が入り、
+            // 表示していた第3の候補が見つからなくなることがある。
+            clause.Candidates = displayedCandidates.ToList();
+            clause.Index = displayedCandidates.ToList().IndexOf(text);
+        }
+        else Expand(clause, corrections: false);
         var candidate = clause.Candidates.IndexOf(text);
         if (candidate < 0) return false;
         string? commitText = null;
@@ -652,6 +688,9 @@ public sealed partial class CompositionController
         return true;
     }
     public string InputReading => string.Concat(_text.Units.Select(unit => unit.Kana)) + _text.Pending;
+
+    /// <summary>zenzが今の表示に適用した直近の変換変更。適用済みの表示が見えている間だけ非nullで、利用者の評価 (取り消し・別候補) の対象になる。</summary>
+    public ZenzAppliedConversion? AppliedZenzConversion { get; private set; }
     public string PendingInput => _text.Pending;
 
     /// <summary>自動表示が英語で終わるとき、その表示を保持して確定する。Androidの明示的な確定に使う。</summary>
@@ -672,6 +711,7 @@ public sealed partial class CompositionController
         var prefix = _clauses.Take(_selectedClause + 1).ToList();
         var remaining = _clauses.Skip(_selectedClause + 1).ToList();
         var remainingRaw = string.Concat(remaining.Select(c => c.IsEnglish ? c.Reading : c.Raw ?? c.Reading));
+        LearnClauseBoundaries();
         _clauses = prefix;
         Learn(complete: remaining.Count == 0);
         var committed = _candidateCommitText ?? string.Concat(prefix.Select(c => c.Text));
@@ -735,6 +775,7 @@ public sealed partial class CompositionController
     {
         _candidateCommitText = null;
         ResetRomanEvaluation();
+        _zenzRejected = false;
         _reconversion = null;
         ++_compositionId;
         _text.Clear();
@@ -748,6 +789,7 @@ public sealed partial class CompositionController
     public void ResetContext()
     {
         ResetRomanEvaluation();
+        _zenzRejected = false;
         _lastCommitEnglish = null;
         _lastCommitText = null;
         _caretBefore = null;
@@ -1792,9 +1834,31 @@ public sealed partial class CompositionController
         if (clauses.Count == 0) return;
         foreach (var clause in clauses)
             if (_keptChoices.TryGetValue(clause.Reading, out var kept) && clause.Candidates.Contains(kept)) Prefer(clause, kept);
+        // ユーザーが Shift+矢印で動かして覚えた区切りがあれば、その区切りで文節を組み直す (Google / Mozc には送らない)。
+        if (_options.ClauseBoundaries?.Find(_text.Raw) is { } learned) ApplyLearnedBoundaries(clauses, learned);
         _clauses = clauses;
         _selectedClause = 0;
         _converting = true;
+    }
+
+    /// <summary>前にユーザーが動かして覚えた区切りで文節を組み直す。元ローマ字が一致しないときは何もしない。</summary>
+    private void ApplyLearnedBoundaries(List<Clause> clauses, IReadOnlyList<ClauseBoundaryHistory.Part> learned)
+    {
+        if (string.Concat(learned.Select(p => p.Raw)) != _text.Raw) return;
+        var rebuilt = new List<Clause>(learned.Count);
+        foreach (var part in learned)
+        {
+            var candidates = part.IsEnglish
+                ? Distinct([part.Text, part.Raw, .. EnglishCandidates(part.Raw)])
+                : Distinct([part.Text, part.Reading, part.Raw]);
+            rebuilt.Add(new Clause(part.Reading, part.IsEnglish, candidates)
+            {
+                Raw = part.Raw,
+                Kana = part.IsEnglish ? null : part.Reading,
+            });
+        }
+        clauses.Clear();
+        clauses.AddRange(rebuilt);
     }
 
     private List<Clause> BuildConversionClauses(bool preferJapanese = false)
@@ -2288,6 +2352,12 @@ public sealed partial class CompositionController
         {
             if (!candidates.Contains(time)) candidates.Add(time);
         }
+        // 分野の辞書 (病名・駅名・人名など) は、いつもの候補・時刻の後ろに出す (#1861)。
+        // 候補の数が多いので、結果を 1 つ決める変換には使わない。Space で候補を開いたときに並ぶ。
+        foreach (var domain in _options.Candidates?.LookupDomain(reading) ?? [])
+        {
+            if (!candidates.Contains(domain)) candidates.Add(domain);
+        }
         foreach (var emoji in EmojiBlock(reading))
         {
             if (!candidates.Contains(emoji)) candidates.Add(emoji);
@@ -2566,7 +2636,22 @@ public sealed partial class CompositionController
     }
 
     /// <summary>
-    /// 変換中に文節を選んだときに、変換エンジンの候補の一覧 (はし → 橋 端 箸 …) を 2 番目以降に足す。
+    /// 候補の一覧で、ユーザー辞書・同梱辞書の語のうち、読み (かな) の候補より前にある最後のものの位置。
+    /// 無ければ 0 (最初の候補)。読みより後ろに回した語 (記号の 「、」など) は数えない。
+    /// </summary>
+    private int DictionaryWordsEnd(Clause clause)
+    {
+        var reading = clause.Reading;
+        var kana = clause.Candidates.IndexOf(reading);
+        var limit = kana < 0 ? clause.Candidates.Count : kana;
+        var words = (_options.UserDictionary?.Lookup(reading) ?? []).Concat(_options.Candidates?.LookupWords(reading) ?? []);
+        return Math.Max(0, words.Select(word => clause.Candidates.IndexOf(word)).Where(index => index < limit).DefaultIfEmpty(-1).Max());
+    }
+
+    /// <summary>
+    /// 変換中に文節を選んだときに、変換エンジンの候補の一覧 (はし → 橋 端 箸 …) を足す。
+    /// 日本語の文節では、最初の候補とユーザー辞書・同梱辞書の語の後ろに足す (#1681)。
+    /// 最初の候補のすぐ後ろに入れると、変換エンジンが知っている読みでは辞書の語が後ろに押しやられる。
     /// 打つたびには呼ばない (時間がかかることがあるため。ライブ変換では呼ばない)。今選んでいる候補はそのまま選んだ状態にする。
     /// </summary>
     private void Expand(Clause clause, bool corrections = true)
@@ -2574,10 +2659,11 @@ public sealed partial class CompositionController
         clause.Expanded = true;
         clause.Corrections = [];
         if (_options.MoreCandidates is not { } more) return;
+        var anchor = DictionaryWordsEnd(clause);
         var current = clause.Text;
-        var merged = new List<string> { clause.Candidates[0] };
+        var merged = clause.Candidates.Take(anchor + 1).ToList();
         foreach (var candidate in more(clause.Reading).Select(c => NormalizeHalfWidth(c, clause.Reading))
-            .Concat(clause.Candidates.Skip(1)))
+            .Concat(clause.Candidates.Skip(anchor + 1)))
         {
             if (!merged.Contains(candidate)) merged.Add(candidate);
         }
@@ -2623,58 +2709,203 @@ public sealed partial class CompositionController
     /// 変わった文節は読みから変換し直す。
     /// 英語の文節との区切りを動かすときは、英語の文節を打ったローマ字のかなで日本語の文節に読み直してからやり取りする
     /// (みー|thin|ぐ の みー を伸ばす → みーて|ぃん|ぐ)。縮めて空いた分は、後ろが英語の文節なら英語の文節はそのままにして間に新しい文節を作る。
+    /// 読み直せない英語の文節 (vrc、r) との区切りは、打った元ローマ字の 1 音で動かす。日本語の文節の 1 音を
+    /// 英語の文節に取り込むときは、読みに対応する元ローマ字を足す (vrc|はって → vrcha|って)。日本語の文節の次が
+    /// 読み直せない英語なら、日本語の文節は元ローマ字ごとまとめて英語の 1 文節にする (vrchat|てr → vrchat|ter)。
     /// </summary>
     private void Resize(int delta)
     {
+        _clauses[_selectedClause].Resized = true;
+        // 英語の文節を、打ったローマ字のかなに読み直せるなら読み直してから動かす (読み直せなければ英語のまま動かす)
+        if (_clauses[_selectedClause].IsEnglish && ReadAsJapanese(_selectedClause)) { }
         var current = _clauses[_selectedClause];
         var next = _selectedClause + 1 < _clauses.Count ? _clauses[_selectedClause + 1] : null;
-        // 区切りを動かせないときは、英語の文節を読み直さずにそのままにする
-        if (current.IsEnglish && !CanReadAsJapanese(current)) return;
-        if (delta > 0 && (next is null || next.IsEnglish && !CanReadAsJapanese(next))) return;
-        if (delta < 0 && (current.IsEnglish ? current.Kana! : current.Reading).Length <= 1) return;
-
-        if (current.IsEnglish)
-        {
-            ReadAsJapanese(_selectedClause);
-            current = _clauses[_selectedClause];
-        }
-        if (next is { IsEnglish: true })
-        {
-            if (delta < 0) next = null;
-            else
-            {
-                ReadAsJapanese(_selectedClause + 1);
-                next = _clauses[_selectedClause + 1];
-            }
-        }
 
         if (delta > 0)
         {
-            current.Reading += next!.Reading[0];
+            if (next is null) return;
+            // 伸ばす: 次の文節の先頭の 1 音を取り込む。英語の文節は、かなに読み直せるなら読み直してから取り込む
+            if (next is { IsEnglish: true } && ReadAsJapanese(_selectedClause + 1)) next = _clauses[_selectedClause + 1];
+            if (current.IsEnglish)
+            {
+                // 英語の文節に取り込む。読みは元ローマ字なので、取り込むのは打った元ローマ字の 1 音
+                if (RawUnits() is { } units && UnitAt(units, RawLengthBefore(_selectedClause + 1)) is { } unit)
+                {
+                    current.Reading += unit.Raw;
+                    // 英語の文節の読みは元ローマ字なので、元ローマ字の文字数だけ外す
+                    next.Reading = next.Reading[(next.IsEnglish || IsEnglishOnly(next) ? unit.Raw : unit.Kana).Length..];
+                    if (next.Raw is not null && next.Raw.StartsWith(unit.Raw, StringComparison.Ordinal)) next.Raw = next.Raw[unit.Raw.Length..];
+                    if (next.Reading.Length == 0) _clauses.Remove(next);
+                    else if (next.IsEnglish || IsEnglishOnly(next)) ReconvertEnglish(next);
+                    else Reconvert(next);
+                }
+                else if (next.IsEnglish || IsEnglishOnly(next))
+                {
+                    // 対応が取れない読み直せない英語 (vrc|r): 元ローマ字の 1 文字
+                    current.Reading += next.Reading[0];
+                    next.Reading = next.Reading[1..];
+                    if (next.Reading.Length == 0) _clauses.Remove(next);
+                    else ReconvertEnglish(next);
+                }
+                else return;
+                ReconvertEnglish(current);
+                return;
+            }
+            if (next is { IsEnglish: true } || IsEnglishOnly(next))
+            {
+                // 日本語の文節の次に読み直せない英語: 元ローマ字ごとまとめて英語の 1 文節にする (vrchat|てr → vrchat|ter)
+                if (ClauseRaw(current) is not { } raw) return;
+                var merged = raw + next.Reading;
+                _clauses[_selectedClause] = new Clause(merged, true, EnglishCandidates(merged));
+                _clauses.RemoveAt(_selectedClause + 1);
+                return;
+            }
+            // 日本語の文節どうし: 読みの 1 文字
+            current.Reading += next.Reading[0];
             next.Reading = next.Reading[1..];
             if (next.Reading.Length == 0) _clauses.Remove(next);
             else Reconvert(next);
+            Reconvert(current);
+            return;
+        }
+
+        // 縮める: 選択中の文節の末尾の 1 音を次の文節へ渡す (無ければ新しい文節にする)
+        if (current.IsEnglish || HasEnglishReading(current))
+        {
+            // 英語の文節 (読みは元ローマ字) と、英字の混ざった文節: 末尾の 1 音の元ローマ字を外す
+            if (RawUnits() is not { } units || LastUnitAt(units, RawLengthBefore(_selectedClause), RawLengthBefore(_selectedClause + 1)) is not { } unit) return;
+            if (current.IsEnglish || IsEnglishOnly(current))
+            {
+                if (current.Reading.Length <= unit.Raw.Length) return;
+                current.Reading = current.Reading[..^unit.Raw.Length];
+            }
+            else
+            {
+                // 英字の混ざった日本語の文節: 読みからはかなの文字、元ローマ字からは打った文字を外す
+                if (current.Reading.Length <= unit.Kana.Length || current.Raw is null || current.Raw.Length < unit.Raw.Length) return;
+                current.Reading = current.Reading[..^unit.Kana.Length];
+                current.Raw = current.Raw[..^unit.Raw.Length];
+            }
+            if (next is null || HasEnglishReading(next) && !IsEnglishOnly(next) || !(next.IsEnglish || IsEnglishOnly(next)) && !unit.Kana.All(IsKana))
+            {
+                // 混在の文節には渡せず、かなに読めない音 (m) は日本語の文節に渡せない。読み直せない英語の文節として間に置く
+                // (IsEnglish の英語の文節にしてしまうと、縮めて戻すときに変換の英語の文節 (Github など) と同じ扱いになってしまう)
+                next = new Clause(unit.Raw, false, EnglishCandidates(unit.Raw));
+                _clauses.Insert(_selectedClause + 1, next);
+            }
+            else if (next.IsEnglish || IsEnglishOnly(next))
+            {
+                next.Reading = unit.Raw + next.Reading;
+                ReconvertEnglish(next);
+            }
+            else
+            {
+                next.Reading = unit.Kana + next.Reading;
+                if (next.Raw is not null) next.Raw = unit.Raw + next.Raw;
+                Reconvert(next);
+            }
+            if (current.IsEnglish || IsEnglishOnly(current)) ReconvertEnglish(current);
+            else Reconvert(current);
+            return;
+        }
+        if (current.Reading.Length <= 1) return;
+        var moved = current.Reading[^1];
+        // 動かす音に対応する元ローマ字を文節どうしで受け渡す (Windows の ReconvertKeepingRaw 相当)。
+        var backUnits = RawUnits();
+        (string Kana, string Raw)? backUnit = current.Raw is not null && backUnits is not null &&
+            LastUnitAt(backUnits, RawLengthBefore(_selectedClause), RawLengthBefore(_selectedClause + 1)) is { } u && u.Kana == moved.ToString() ? u : null;
+        var movedRaw = backUnit?.Raw;
+        current.Reading = current.Reading[..^1];
+        if (movedRaw is not null && current.Raw is not null && current.Raw.EndsWith(movedRaw, StringComparison.Ordinal)) current.Raw = current.Raw[..^movedRaw.Length];
+        if (next is not null && IsEnglishOnly(next) && !next.IsEnglish && current.Raw is not null && backUnit is not null)
+        {
+            // 外れた文字の元ローマ字が分かるなら、読み直せない英語の文節に元ローマ字として戻す
+            next.Reading = backUnit.Value.Raw + next.Reading;
+            ReconvertEnglish(next);
+        }
+        else if (next is null || next.IsEnglish)
+        {
+            // 英語の文節はそのままにして、間に新しい文節を作る
+            next = new Clause(moved.ToString(), false, []) { Raw = movedRaw };
+            _clauses.Insert(_selectedClause + 1, next);
         }
         else
         {
-            var moved = current.Reading[^1];
-            current.Reading = current.Reading[..^1];
-            if (next is null)
-            {
-                next = new Clause(moved.ToString(), false, []);
-                _clauses.Insert(_selectedClause + 1, next);
-            }
-            else next.Reading = moved + next.Reading;
-            Reconvert(next);
+            next.Reading = moved + next.Reading;
+            if (movedRaw is not null && next.Raw is not null) next.Raw = movedRaw + next.Raw;
         }
+        Reconvert(next);
         Reconvert(current);
+    }
+
+    /// <summary>文節の読みが英字だけ (読み直せない英語の keep 文節。r、...)。元ローマ字は読みそのもの。</summary>
+    private static bool IsEnglishOnly(Clause clause) => clause.Reading.Length > 0 && clause.Reading.All(c => c is >= '!' and <= '~' && !char.IsAsciiDigit(c));
+
+    /// <summary>文節の読みに英字が混ざっている (ローマ字として読み直したときに、かなに読めない部分が残った文節。てあm)。</summary>
+    private static bool HasEnglishReading(Clause clause) => clause.Reading.Any(char.IsAsciiLetter);
+
+    /// <summary>文節の打った元ローマ字。英語の文節 (読み直せない英語も) は読みが元ローマ字、日本語・混在の文節は Raw。</summary>
+    private static string? ClauseRaw(Clause clause)
+    {
+        if (clause.IsEnglish || IsEnglishOnly(clause)) return clause.Reading;
+        return clause.Raw;
+    }
+
+    /// <summary>
+    /// 読み直せない英語の文節との区切りを動かすのに使う、打った音の列。
+    /// 文節の元ローマ字 (英語の文節は読み、日本語の文節は Raw) をつないだものが、打った元ローマ字と一致していないと対応を取れない。
+    /// </summary>
+    private List<(string Kana, string Raw)>? RawUnits()
+    {
+        var builder = new System.Text.StringBuilder();
+        foreach (var clause in _clauses)
+        {
+            if (ClauseRaw(clause) is not { } raw) return null;
+            builder.Append(raw);
+        }
+        if (builder.ToString() != _text.Raw) return null;
+        return _text.FinalUnits().ToList();
+    }
+
+    /// <summary>音の列のうち、元ローマ字の連結で offset 番目の文字から始まる音。音の途中なら null。</summary>
+    private static (string Kana, string Raw)? UnitAt(List<(string Kana, string Raw)> units, int offset)
+    {
+        var position = 0;
+        foreach (var (kana, raw) in units)
+        {
+            if (position == offset) return (kana, raw);
+            position += raw.Length;
+            if (position > offset) return null;
+        }
+        return null;
+    }
+
+    /// <summary>音の列のうち、元ローマ字の連結で [start, end) の範囲を終わる音 (文節の末尾の 1 音)。音の途中で終わっているなら null。</summary>
+    private static (string Kana, string Raw)? LastUnitAt(List<(string Kana, string Raw)> units, int start, int end)
+    {
+        var position = 0;
+        foreach (var (kana, raw) in units)
+        {
+            var stop = position + raw.Length;
+            if (stop == end && position >= start) return (kana, raw);
+            position = stop;
+        }
+        return null;
+    }
+
+    /// <summary>index 番目の文節より前の、元ローマ字の文字数。</summary>
+    private int RawLengthBefore(int index)
+    {
+        var total = 0;
+        for (var i = 0; i < index; i++) total += ClauseRaw(_clauses[i])!.Length;
+        return total;
     }
 
     /// <summary>英語の文節を、打ったローマ字のかなを読みにした日本語の文節に置き換える。かなに読めない英字だけ (xyz) なら置き換えずに false。</summary>
     private bool ReadAsJapanese(int index)
     {
         if (!CanReadAsJapanese(_clauses[index])) return false;
-        var clause = new Clause(_clauses[index].Kana!, false, []);
+        var clause = new Clause(_clauses[index].Kana!, false, []) { Raw = _clauses[index].Reading };
         Reconvert(clause);
         _clauses[index] = clause;
         return true;
@@ -2689,9 +2920,17 @@ public sealed partial class CompositionController
         clause.Changed = false;
         // 前の読みのもの。候補の一覧は、文節を選んだときに新しい読みで取り直す
         clause.Expanded = false;
-        clause.Raw = null;
         clause.Translations.Clear();
         if (_options.History?.Get(clause.Reading) is { } learned) Prefer(clause, learned);
+    }
+
+    /// <summary>英語の文節の読み (元ローマ字) が変わったので、英字の候補を作り直す。</summary>
+    private void ReconvertEnglish(Clause clause)
+    {
+        clause.Candidates = EnglishCandidates(clause.Reading);
+        clause.Index = 0;
+        clause.Changed = false;
+        clause.Expanded = false;
     }
 
     /// <summary>同じかなを何度も変換しないようにキャッシュする。</summary>
@@ -2712,7 +2951,7 @@ public sealed partial class CompositionController
     {
         // 記号 (～ ! ? …) は数えない。かなが短いうちに記号を足しただけで、的外れな漢字にしない (な～～～ が 名～～～ になっていた: issue #505)
         if (kana.Count(c => c is (>= 'ぁ' and <= 'ゖ') or (>= 'ァ' and <= 'ヺ') or 'ー') < _options.LiveConversionMinLength) return kana;
-        var key = string.Join("\u0001", kana, _precedingText, _followingText, _options.History?.Version);
+        var key = string.Join("\u0001", kana, _precedingText, _followingText, _options.History?.Version, _options.ClauseBoundaries?.Version);
         if (_liveCache.TryGetValue(key, out var cached)) return cached;
         var converted = string.Concat(ConvertJapanese(kana).Select(c => c.Text));
         if (_liveCache.Count > 256) _liveCache.Clear();
@@ -2773,6 +3012,7 @@ public sealed partial class CompositionController
             return;
         }
         RecordCorrection(converting, text, suffix);
+        LearnClauseBoundaries();
         if (converting) Learn();
         else LearnLanguage();
         RememberPhrase(converting ? string.Concat(_clauses.Select(c => c.IsEnglish ? "" : c.Reading)) : _text.AllKana(final: true), text, english);
@@ -3013,6 +3253,26 @@ public sealed partial class CompositionController
     }
 
     /// <summary>
+    /// ユーザーが Shift+矢印で動かした文節の区切りを、打った元ローマ字ごとに Meltype 側へ覚える。
+    /// 変換エンジン (Google / Mozc) には送らない (本家 issue #2014 の誤区切り固定を避けるため)。
+    /// 動かしていない文節は覚えない。
+    /// </summary>
+    private void LearnClauseBoundaries()
+    {
+        if (_options.ClauseBoundaries is not { } boundaries) return;
+        if (_text.Raw.Length == 0 || !_clauses.Any(c => c.Resized)) return;
+        var parts = new List<ClauseBoundaryHistory.Part>();
+        foreach (var clause in _clauses)
+        {
+            var raw = ClauseRaw(clause);
+            if (raw is null) return;
+            parts.Add(new ClauseBoundaryHistory.Part(clause.Reading, raw, clause.Text, clause.IsEnglish));
+        }
+        if (string.Concat(parts.Select(p => p.Raw)) != _text.Raw) return;
+        boundaries.Remember(_text.Raw, parts);
+    }
+
+    /// <summary>
     /// 変換エンジン (Mozc) にも、確定した文節を覚えさせる。英語の文節・打ったままの英字で区切った、日本語の文節のまとまりごとに。
     /// 変換エンジンとのやり取りで入力を待たせないよう、裏で行う。
     /// </summary>
@@ -3050,7 +3310,10 @@ public sealed partial class CompositionController
     /// <summary>確定して入力する。英語だったか日本語だったか・確定した文字列を、次の入力の文脈として覚えておく。</summary>
     private void CommitText(string text, bool english, string raw = "", bool chosen = false, bool preserveText = false)
     {
+        // 適用済みのzenz変換の表示を変えずに確定した場合は、その変換の肯定として学習する。
+        if (AppliedZenzConversion is { } accepted) LearnAcceptedZenzConversion(accepted);
         ResetRomanEvaluation();
+        _zenzRejected = false;
         var formatEnglish = _options.AutomaticEnglishSpacing() && _text.Mode == DisplayMode.Auto;
         var spaceIntended = _spaceStartedConversion;
         var afterEnglish = _text.PrecedingEnglish == true;
@@ -3156,6 +3419,8 @@ public sealed partial class CompositionController
 
     private void UpdateView()
     {
+        // 適用済みのzenz変換は、表示がそれを見せている間だけ評価の対象にする。
+        if (AppliedZenzConversion is not null && !RomanReviewCurrent) AppliedZenzConversion = null;
         if (!_options.ReviewAtTypingPause && (_romanEvaluation is not null || _options.RuleBasedRomanReview)) RequestRomanEvaluation(_text.Display(false, _options.LiveConversion() ? LiveConvert : null));
         if (_text.IsEmpty)
         {

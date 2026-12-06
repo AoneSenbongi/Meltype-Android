@@ -9,6 +9,9 @@ public sealed record ReadingCandidate(string Reading, string Text, double EditCo
 public sealed record ContextRequest(string Reading, string Left, string Right, IReadOnlyList<string> Candidates,
     bool RomanTypo = false, ModelNumberBoundary? ModelBoundary = null, bool KanaConversion = false, bool ReconvertAccepted = false, bool GodanRanking = false, IReadOnlyList<ReadingCandidate>? ReadingCandidates = null);
 
+/// <summary>zenzが自動変換の表示へ適用した変更 (読み・適用後の表記・適用前の基準表記)。</summary>
+public sealed record ZenzAppliedConversion(string Reading, string Text, string Baseline);
+
 public interface IContextEvaluator
 {
     Task<string?> EvaluateAsync(ContextRequest request, CancellationToken cancellation);

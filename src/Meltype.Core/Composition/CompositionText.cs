@@ -547,7 +547,16 @@ public sealed class CompositionText
                 return;
             }
         }
-        if (_pending.Length > 0) _pending.Length--;
+        if (_pending.Length > 0 && KanaInput) _pending.Length--;
+        else if (_pending.Length > 0)
+        {
+            // 打ちかけの子音を 1 文字消し、残った原文を打ち直す。後ろのキーを見て決めた単位 (ff の っ、nk の ん) は、
+            // そのキーを消したら決め直す (ff + BackSpace + uronto が っうろんと、nk + BackSpace + a が んあ になっていた: issue #1636)。
+            var truncated = Raw[..^1];
+            _units.Clear();
+            _pending.Clear();
+            foreach (var c in truncated) Append(c);
+        }
         else if (_units.Count > 0)
         {
             var englishTail = Mode is DisplayMode.HalfWidthAlphanumeric or DisplayMode.FullWidthAlphanumeric ||
@@ -1000,6 +1009,18 @@ public sealed class CompositionText
         }
         if (segmentIndex == segments.Count - 1 && _pending.Length > 0) builder.Append(PendingText(final: true));
         return builder.Length > 0 ? builder.ToString() : null;
+    }
+
+    /// <summary>
+    /// 打った音の列 (かなと元ローマ字)。末尾の入力途中の部分も 1 つの音にして含める。
+    /// 読み直せない英語の文節との区切りを動かすのに使う (変換後の文節の元ローマ字と、打った音との対応を取る)。
+    /// </summary>
+    public IReadOnlyList<(string Kana, string Raw)> FinalUnits()
+    {
+        var list = new List<(string, string)>();
+        foreach (var unit in _units) list.Add((unit.Kana, unit.Raw));
+        if (_pending.Length > 0) list.Add((PendingText(final: true), _pending.ToString()));
+        return list;
     }
 
     /// <param name="final">確定・変換のときは true (語末の n を ん にする)。</param>

@@ -52,6 +52,11 @@ internal sealed partial class LearningJsonContext : JsonSerializerContext;
 [JsonSerializable(typeof(Dictionary<string, ConversionHistory.Entry>), TypeInfoPropertyName = "Conversions")]
 internal sealed partial class ConversionJsonContext : JsonSerializerContext;
 
+/// <summary>文節区切りの学習 (clause-boundaries.json) の JSON の読み書き。</summary>
+[JsonSerializable(typeof(Dictionary<string, ClauseBoundaryHistory.Entry>), TypeInfoPropertyName = "Boundaries")]
+[JsonSerializable(typeof(ClauseBoundaryHistory.Part))]
+internal sealed partial class ClauseBoundaryJsonContext : JsonSerializerContext;
+
 /// <summary>定型文 (snippets.json) の JSON の読み書き (issue #290)。手で読み書きしやすいように字下げする。</summary>
 [JsonSourceGenerationOptions(WriteIndented = true, ReadCommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true)]
 [JsonSerializable(typeof(Dictionary<string, string>), TypeInfoPropertyName = "Snippets")]
