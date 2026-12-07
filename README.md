@@ -15,6 +15,8 @@ Android 8.0以降のarm64端末に対応します。x86_64はエミュレータ�
 
 通常版1.1.0からは上書き更新できます。保存済みの設定・辞書・学習データは引き継ぎます。別アプリとして入れた学習用・検証用のMeltypeからは、データを自動移行しません。
 
+[Obtainium](https://github.com/ImranR98/Obtainium)で自動更新する場合は、ソースにこのリポジトリ（`https://github.com/AoneSenbongi/Meltype-Android`）を追加してください。ReleaseのAPK（`Meltype-Android-<版>.apk`）を検出して更新します。
+
 元のキーボードにはAndroidの入力方法切替から戻せます。
 
 ## できること

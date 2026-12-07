@@ -3,8 +3,13 @@
 ## 現在の基準
 
 - 本フォークの基準は本家v1.3.0（6310c44b728d5ad88284853f9ef37ea224993b18）。統合の記録は [UPSTREAM_1_3_0.md](UPSTREAM_1_3_0.md)。
-- 本家最新安定版はv1.7.1（2026-11-21）。v1.8.0はpre.3まで公開されている（2026-12-06確認）。
-- Android 1.4.0は本家1.3.0基準のまま公開した。本家同期はv1.8.0安定版が出た後に行う。
+- 本家最新安定版はv1.8.0（2026-12-07公開）。
+- Android 1.4.1は本家1.3.0基準のまま公開した。v1.8.0の辞書データは取り込み済みで、Coreの同期は未実施（下記）。
+
+## v1.8.0との差分（2026-12-07に `android/tools/sync_upstream_check.py v1.8.0 --apply-dictionaries` で確認・適用）
+
+- `dictionaries/`：既存16ファイルを変更し、新規18ファイルを取り込んだ（chemical-elements、counters、countries、domain-greek-letters、english-prefixes、exchange-rates、greetings、kana-layouts、kanji-parts、katakana、katakana-spellings、keigo、names、radicals、readings-extra、readings-rare、romaji-azikほか）。Coreコードは本家1.3.0系のままのため、本家で追加された辞書ファイルの一部は未使用です。
+- `src/Meltype.Core/`：v1.7.1時点の差分に加え、さらに大規模な再編がある（227ファイル対象。変更40件・本家のみ179件）。コードの同期は未実施で、手順3の3方向比較で後日行う。
 
 ## v1.7.1との差分（2026-12-06に `android/tools/sync_upstream_check.py v1.7.1` で確認）
 

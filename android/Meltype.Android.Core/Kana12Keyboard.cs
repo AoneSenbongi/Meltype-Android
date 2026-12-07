@@ -13,32 +13,32 @@ public static class Kana12Keyboard
 
     private static GodanAction Kana(string text) => new(text, text);
 
-    private static GodanKey Key(string label, string tap, string left, string? up, string? right, string down) =>
+    private static GodanKey Key(string label, string tap, string left, string? up, string? right, string? down) =>
         new(label, Kana(tap), left is null ? null : Kana(left), up is null ? null : Kana(up),
-            right is null ? null : Kana(right), Kana(down));
+            right is null ? null : Kana(right), down is null ? null : Kana(down));
 
     private static GodanAction Mark(string text, GodanActionKind kind) => new(text, text, Kind: kind);
 
     public static readonly GodanKey?[][] Rows =
     [
-        [Key("あ", "あ", "え", "お", "い", "う"),
-         Key("か", "か", "け", "こ", "き", "く"),
-         Key("さ", "さ", "せ", "そ", "し", "す")],
+        [Key("あ", "あ", "い", "う", "え", "お"),
+         Key("か", "か", "き", "く", "け", "こ"),
+         Key("さ", "さ", "し", "す", "せ", "そ")],
 
-        [Key("た", "た", "て", "と", "ち", "つ"),
-         Key("な", "な", "ね", "の", "に", "ぬ"),
-         Key("は", "は", "へ", "ほ", "ひ", "ふ")],
+        [Key("た", "た", "ち", "つ", "て", "と"),
+         Key("な", "な", "に", "ぬ", "ね", "の"),
+         Key("は", "は", "ひ", "ふ", "へ", "ほ")],
 
-        [Key("ま", "ま", "め", "も", "み", "む"),
-         Key("や", "や", "ゃ", "ゅ", "ゆ", "よ"),
-         Key("ら", "ら", "れ", "ろ", "り", "る")],
+        [Key("ま", "ま", "み", "む", "め", "も"),
+         Key("や", "や", "ゆ", "よ", "ゃ", "ゅ"),
+         Key("ら", "ら", "り", "る", "れ", "ろ")],
 
         [new GodanKey("大⇔小", new("", "大⇔小", Kind: GodanActionKind.CycleKana),
              Left: new("", "゛", Kind: GodanActionKind.Dakuten),
              Up: new("", "小", Kind: GodanActionKind.SmallLarge),
              Right: new("", "゜", Kind: GodanActionKind.Handakuten),
              Down: Mark("・", GodanActionKind.Punctuation)),
-         Key("わ", "わ", "を", null, null, "ん"),
+         Key("わ", "わ", "を", "ん", null, null),
          new GodanKey("、", Mark("、", GodanActionKind.Punctuation),
              Left: Mark("。", GodanActionKind.Punctuation),
              Up: Mark("?", GodanActionKind.Punctuation),
@@ -108,7 +108,7 @@ public static class Kana12Keyboard
         }
         var order = key.Label is "abc" or "def" or "ghi" or "jkl" or "mno" or "pqrs" or "tuv" or "wxyz"
             ? new GodanAction?[] { key.Tap, key.Up, key.Right, key.Down, key.Left }
-            : new GodanAction?[] { key.Tap, key.Right, key.Down, key.Left, key.Up };
+            : new GodanAction?[] { key.Tap, key.Left, key.Up, key.Right, key.Down };
         var list = new List<GodanAction>();
         foreach (var action in order)
             if (action is { Kind: GodanActionKind.Input } && list.All(x => x.Input != action.Input))
