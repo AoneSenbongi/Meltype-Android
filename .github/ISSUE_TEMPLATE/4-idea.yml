@@ -1,7 +1,7 @@
 name: 改善・機能の要望
 description: キーボードの操作・表示・設定など、改善してほしいことや追加してほしい機能
 title: "[改善要望] "
-labels: ["提案"]
+labels: ["enhancement"]
 body:
   - type: markdown
     attributes:

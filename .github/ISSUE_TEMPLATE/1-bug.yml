@@ -7,76 +7,78 @@ body:
     attributes:
       value: |
         報告ありがとうございます。日本語・英語の判定や変換の間違い (「日本語」が「にほんgo」になった など) は、「変換・判定の間違い」から報告してください。
-        ⚠ パスワードや個人的な文章を貼らないでください。ログには直前に打った文字の一部が入ることがあります。見られて困る部分は消してから貼ってください。
+        ⚠ パスワードや個人的な文章を貼らないでください。スクリーンショットを貼る場合は、個人が分かる部分を消してください。通常版には貼るログファイルはありません。辞書や学習データも貼らないでください。
 
-  - type: dropdown
-    id: os
+  - type: textarea
+    id: problem
     attributes:
-      label: OS
-      options:
-        - Windows 11
-        - Windows 10
-        - Mac (プレビュー版)
-        - Linux (プレビュー版)
-    validations:
-      required: true
-
-  - type: input
-    id: os-detail
-    attributes:
-      label: OS の詳細 (分かれば)
-      description: "Mac: macOS 15.2 / M2 など。Linux: Ubuntu 24.04 / GNOME / Wayland など"
-      placeholder: Ubuntu 24.04 / GNOME / Wayland
-
-  - type: input
-    id: version
-    attributes:
-      label: Meltype の版
-      description: "Windows: トレイのアイコンを右クリック →「Meltype について...」"
-      placeholder: 0.2.0
-    validations:
-      required: true
-
-  - type: dropdown
-    id: mode
-    attributes:
-      label: 使っていたモード (Windows)
-      options:
-        - Meltype キーボード (変換ボックスで入力)
-        - IME 自動切替 (Microsoft IME を使う)
-        - 分からない / Mac・Linux
-
-  - type: input
-    id: app
-    attributes:
-      label: どのアプリで
-      placeholder: Discord / Chrome の検索欄 / VS Code / メモ帳
+      label: 何が起きたか
+      description: どうなったかと、どうなってほしかったかを書いてください。スクリーンショットがあれば貼ってください
+      placeholder: Discord のメッセージ欄で kyouha と打って空白キーを押すと、打った文字が消えました。「今日は」に変換されてほしいです。
     validations:
       required: true
 
   - type: textarea
     id: steps
     attributes:
-      label: 何をしたら
-      description: できるだけ順番に。打ったキーはそのまま書いてください
+      label: 再現手順
+      description: できるだけ順番に。押したキーは画面の表示どおりに書いてください (空白キー・確定キー・候補をタップ など)
       placeholder: |
-        1. Discord のメッセージ欄をクリック
-        2. kyouha と打って Space
+        1. Discord のメッセージ欄を開く
+        2. kyouha と打って空白キー
     validations:
       required: true
 
-  - type: textarea
-    id: actual
+  - type: input
+    id: app
     attributes:
-      label: どうなったか
-      description: スクリーンショットがあれば貼ってください
+      label: どのアプリの、どの欄で
+      placeholder: Discord のメッセージ欄 / Chrome の検索欄
     validations:
       required: true
 
-  - type: textarea
-    id: expected
+  - type: dropdown
+    id: field
     attributes:
-      label: どうなってほしかったか
+      label: 入力欄の種類
+      description: 入力欄の種類によって、表示されるキーボードや動作が変わります。パスワード欄の場合は、中身は書かないでください
+      options:
+        - 通常の文字入力 (1行)
+        - 複数行 (チャット・メール・メモなど)
+        - 検索欄
+        - パスワード・PIN欄
+        - 数字・小数・電話番号欄
+        - 日付・時刻・URL・メールアドレス欄
+        - 分からない
+    validations:
+      required: true
+
+  - type: dropdown
+    id: layout
+    attributes:
+      label: 使っていた配列
+      options:
+        - QWERTY
+        - GODAN
+        - 数字・電話番号などの専用配列
+        - 分からない
+    validations:
+      required: true
+
+  - type: input
+    id: device
+    attributes:
+      label: 端末・Androidのバージョン (分かれば)
+      placeholder: Pixel 8 / Android 15 (エミュレーターの場合はその旨も)
+
+  - type: input
+    id: version
+    attributes:
+      label: Meltype Androidの版
+      description: Meltype アプリの画面下部、または「アプリを更新」に表示される現在の版です
+      placeholder: 1.3.0
+    validations:
+      required: true
 
   - type: dropdown
     id: frequency
@@ -86,20 +88,10 @@ body:
         - 毎回
         - ときどき
         - 一度だけ
+        - 分からない
 
   - type: textarea
-    id: log
+    id: settings
     attributes:
-      label: ログ (あれば)
-      description: |
-        Windows: トレイのアイコンを右クリック →「ログ / 判定理由...」→「コピー」
-        Mac: ターミナルで log stream --predicate 'process == "Meltype"' --level debug を実行してから操作
-        見られて困る部分は消してください。
-      render: text
-
-  - type: textarea
-    id: environment
-    attributes:
-      label: 実行環境
-      description: Meltype の「不具合の報告・提案...」→「GitHub で報告」から開くと自動で入ります (入力した文字は入りません)。
-      render: text
+      label: 補足 (分かれば)
+      description: 片手表示、テーマ、端末内AI や変換の学習の設定など、関係しそうなものがあれば書いてください

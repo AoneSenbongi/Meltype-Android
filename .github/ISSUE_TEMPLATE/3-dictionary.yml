@@ -1,12 +1,14 @@
 name: 辞書に追加してほしい語
 description: 出ない変換候補・英字にしてほしい固有名詞・同音異義語など
 title: "[辞書] "
-labels: ["辞書"]
+labels: ["enhancement"]
 body:
   - type: markdown
     attributes:
       value: |
-        自分で辞書 (dictionaries/) を直して Pull Request を送ってもらうこともできます。その場合は CONTRIBUTING.md の同意 (CLA) を書いてください。
+        Android版でも共通辞書 (dictionaries/) を使います。自分だけの単語や定型文は、Meltype アプリの「単語登録・辞書の取り込み」から登録できます。このテンプレートは、みんなで使う辞書に追加してほしい語の報告用です。
+        ⚠ 個人の辞書や学習データ、そのまま貼ると困る語は貼らないでください。
+        自分で辞書を直して Pull Request を送ってもらうこともできます。その場合は CONTRIBUTING.md の同意 (CLA) を書いてください。
 
   - type: dropdown
     id: kind

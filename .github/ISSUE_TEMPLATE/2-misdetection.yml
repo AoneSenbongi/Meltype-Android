@@ -1,7 +1,7 @@
 name: 変換・判定の間違い
 description: 日本語になるはずが英字になった・英語になるはずがかなになった・変換の候補がおかしい
 title: "[誤判定] "
-labels: ["誤判定"]
+labels: ["bug"]
 body:
   - type: markdown
     attributes:
@@ -19,6 +19,7 @@ body:
         - 漢字の変換が違う (曲 → 癖)
         - 英字の大文字・小文字・綴りが違う
         - 打ち間違いの直し方が違う
+        - 打った文字が勝手に直された・入力途中で変わった
         - そのほか
     validations:
       required: true
@@ -26,7 +27,8 @@ body:
   - type: input
     id: typed
     attributes:
-      label: 打ったもの (キーをそのまま)
+      label: 打ったもの
+      description: QWERTY では打ったローマ字をそのまま書いてください。GODAN ではフリックした文字を順に書いてください
       placeholder: nihongowohanasu
     validations:
       required: true
@@ -35,6 +37,7 @@ body:
     id: actual
     attributes:
       label: 出たもの
+      description: 確定する前に画面に出たものでも、確定した結果でも大丈夫です
       placeholder: にほんgoを話す
     validations:
       required: true
@@ -50,46 +53,63 @@ body:
   - type: dropdown
     id: key
     attributes:
-      label: 最後に押したキー
+      label: 最後に押した操作
       options:
-        - Space (変換)
-        - Enter (確定)
+        - 空白キー (変換)
+        - 候補をタップした
+        - 確定キー
         - 打っている途中 (まだ確定していない)
         - 句読点・記号
         - そのほか
+
+  - type: dropdown
+    id: layout
+    attributes:
+      label: 使っていた配列
+      options:
+        - QWERTY
+        - GODAN
+        - 分からない
+    validations:
+      required: true
+
+  - type: dropdown
+    id: zenzai
+    attributes:
+      label: 端末内AI (zenz) を使っているか
+      description: 設定の「端末内AI／zenzで文脈変換・誤字補正する」です。ON だと変換や補正の結果が変わるので、直すときに同じ条件で確かめるために使います
+      options:
+        - 使っている
+        - 使っていない
+        - 分からない
+    validations:
+      required: true
+
+  - type: input
+    id: app
+    attributes:
+      label: どのアプリの、どの欄で
+      description: 入力欄の種類によって判定の仕方が変わることがあります
+      placeholder: Chrome の検索欄 / Discord のメッセージ欄
 
   - type: textarea
     id: context
     attributes:
       label: 前後の文 (分かれば)
-      description: 前の文によって判定が変わることがあります (英文の途中か、日本語の文の途中か)
+      description: 前の文によって判定が変わることがあります (英文の途中か、日本語の文の途中か)。個人の文章の場合は、似た例に書き換えてください
       placeholder: 前の行は「明日の会議の資料」
 
-  - type: input
-    id: app
+  - type: textarea
+    id: settings
     attributes:
-      label: どのアプリで
-      description: コードエディター・チャット・検索欄などで判定の仕方が変わります
-      placeholder: VS Code のエディター / Slack
-
-  - type: dropdown
-    id: os
-    attributes:
-      label: OS
-      options:
-        - Windows
-        - Mac (プレビュー版)
-        - Linux (プレビュー版)
+      label: 補足 (分かれば)
+      description: 変換の学習の ON/OFF や英語専用モードでも起きるかなど、関係しそうなものがあれば書いてください
 
   - type: input
     id: version
     attributes:
-      label: Meltype の版
-      placeholder: 0.2.0
-
-  - type: textarea
-    id: environment
-    attributes:
-      label: 実行環境
-      description: Meltype の「不具合の報告・提案...」→「GitHub で報告」から開くと自動で入ります (入力した文字は入りません)。
-      render: text
+      label: Meltype Androidの版
+      description: Meltype アプリの画面下部、または「アプリを更新」に表示される現在の版です
+      placeholder: 1.3.0
+    validations:
+      required: true
