@@ -101,9 +101,10 @@ internal static class GodanKeyboardTests
         if (KanaAlphabetSwitch.ToAlphabet(null)) throw new Exception("かな/A must ignore the empty preedit.");
 
         // 1 回のタップで英字になること (F10 を 2 回押させない)。
-        var kanaSession = new AndroidInputSession(new FakeConverter(), _ => [], (_, _, _) => { });
+        using var fixture = new SessionFixture(MozcCandidateTests.SingleClause("にほんご", "日本語"));
+        var kanaSession = fixture.Session;
         foreach (var c in "nihongo") kanaSession.Character(c);
-        if (kanaSession.View?.Text != "日本語") throw new Exception("かな/A test precondition is broken: " + kanaSession.View?.Text);
+        if (!fixture.WaitFor(() => kanaSession.View?.Text == "日本語")) throw new Exception("かな/A test precondition is broken: " + kanaSession.View?.Text);
         kanaSession.Key(0x79); // F10 = 英字
         if (kanaSession.View?.Text != "nihongo")
             throw new Exception("かな/A must switch a kanji preedit to the alphabet in one tap: " + kanaSession.View?.Text);

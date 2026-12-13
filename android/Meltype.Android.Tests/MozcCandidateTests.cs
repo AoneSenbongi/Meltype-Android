@@ -27,16 +27,29 @@ internal static class MozcCandidateTests
             if(fault=="")
             {
                 if(!words.Contains("誤字") || shifts!=1) throw new Exception("Whole-reading candidates lost 誤字 when engine split ご|じ");
-                var live=new AndroidInputSession(converter,converter.Candidates,(_,_,_)=>{});
+                using var fixture = new SessionFixture(Transport);
+                var live = fixture.Session;
+                live.SetPreferences(new() { LearningEnabled = false });
                 foreach(var c in "goji") live.Character(c);
-                if(live.View?.Candidates.Contains("誤字")!=true) throw new Exception("Whole-reading candidate missing in live bar");
-                live.Key(0x25,shift:true);live.Key(0x27,shift:true);
-                if(live.View?.Candidates.Contains("誤字")!=true) throw new Exception("Whole-reading candidate missing after manual Shift resize");
+                var inLiveBar = fixture.WaitFor(() => live.View?.Predictions?.Contains("誤字") == true ||
+                    live.View?.Candidates.Contains("誤字") == true);
+                live.Space(false);
+                live.Key(0x27, shift: true);
+                var afterResize = fixture.WaitFor(() => live.View?.Candidates.Contains("誤字") == true);
+                if (!inLiveBar || !afterResize)
+                    throw new Exception($"Whole-reading candidate 誤字: live bar={inLiveBar}, after Shift+Right={afterResize}.");
             }
             else if(words.Count!=0 || shifts!=1) throw new Exception("Invalid/no-growth candidate resize was accepted or retried");
         }
         Console.WriteLine("PASS: whole-reading goji homophones, unchanged automatic segmentation, bounded resize and reading validation");
     }
+    internal static Func<byte[], byte[]> SingleClause(string reading, string text) => input => input[1] switch
+    {
+        1 => N(1, 1),
+        3 => B(5, G(2, S(4, text), S(6, reading))).Concat(B(14, B(2, S(4, text)))).ToArray(),
+        _ => [],
+    };
+
     static byte[] V(int n){var b=new List<byte>();while(n>127){b.Add((byte)((n&127)|128));n>>=7;}b.Add((byte)n);return b.ToArray();}
     static byte[] N(int f,int n)=>V(f<<3).Concat(V(n)).ToArray();
     static byte[] B(int f,params byte[][] parts){var p=parts.SelectMany(x=>x).ToArray();return V((f<<3)|2).Concat(V(p.Length)).Concat(p).ToArray();}

@@ -1,6 +1,5 @@
 using System.Text;
 using Meltype.AndroidCore;
-using Meltype.Composition;
 
 internal static class MozcReuseTests
 {
@@ -27,7 +26,7 @@ internal static class MozcReuseTests
         if(calls!=before)throw new Exception("Identical conversion repeated native work after another candidate lookup");
         if(!reused.SequenceEqual(first)||!converter.Candidates("かな").SequenceEqual(new[]{"仮名","別候補"}))
             throw new Exception("Reuse did not restore the original clauses and candidates");
-        if(reused is IList<ConversionClause> mutable)mutable[0]=new("かな","改変");
+        if(reused is IList<AndroidMozcClause> mutable)mutable[0]=new("かな","改変");
         var candidates=converter.Candidates("かな");
         if(candidates is IList<string> words)words[0]="改変";
         if(converter.ConvertClauses("かな","文脈A")![0].Text!="仮名"||converter.Candidates("かな")[0]!="仮名")

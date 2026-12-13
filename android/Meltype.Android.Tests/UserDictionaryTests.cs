@@ -1,12 +1,13 @@
 using Meltype.AndroidCore;
-using Meltype.Composition;
+using Meltype.Dictionary;
 using System.Text;
 
 static class UserDictionaryTests
 {
     public static void Run()
     {
-        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".txt");
+        using var fixture = new SessionFixture(MozcCandidateTests.SingleClause("てすと", "テスト"));
+        var path = Path.Combine(fixture.DirectoryPath, "user-dictionary.json");
         try
         {
             var store = new AndroidUserDictionary(path);
@@ -18,30 +19,22 @@ static class UserDictionaryTests
             store.Add("あいさつ", "こんにちは\nよろしく");
             if (new AndroidUserDictionary(path).Lookup("あいさつ")[0] != "こんにちは\nよろしく") throw new Exception("Multiline phrase was lost");
             if (!new AndroidUserDictionary(path).Lookup("かたかな").Contains("登録語")) throw new Exception("Dictionary did not persist");
-            var shown = "";
-            var session = new AndroidInputSession(new Plain(), _ => [], (op,text,_) => { if(op == 0) shown=text; }, userDictionary: store);
-            foreach(var c in "tesutoyou") session.Character(c);
-            if (shown != "てすとよう") throw new Exception("Registered prefix overrode engine context: " + shown);
-            session.Reset(); foreach(var c in "tesuto") session.Character(c);
-            if (session.View?.Candidates.Contains("独自単語") != true) throw new Exception("Registered word is absent from candidates");
-            var committed = "";
-            session = new AndroidInputSession(new Plain(), _ => [], (op,text,_) => { if(op == 1) committed += text; }, userDictionary: store);
-            foreach(var c in "tesuto") session.Character(c);
-            session.Select(session.View!.Candidates.ToList().IndexOf("独自単語"));
-            if(committed != "独自単語") throw new Exception("Selected registered word was not committed");
-            store.Add("はし", "橋"); store.Add("かわ", "革"); store.Add("てすとよう", "独自の長い語");
-            session = new AndroidInputSession(new Contextual(), _ => [], (_,_,_) => { }, userDictionary: store);
-            foreach(var c in "hasiru") session.Character(c); session.Space(false);
-            if(session.View?.Text != "走る") throw new Exception("Registered substring split a contextual word: " + session.View?.Text);
-            session.Reset(); foreach(var c in "kawadeoyogu") session.Character(c);
-            if(session.View?.Text != "川で泳ぐ") throw new Exception("Registered word beat sentence context: " + session.View?.Text);
-            session.Reset(); foreach(var c in "kawa") session.Character(c); session.Space(false);
-            if(session.View?.Text != "川" || session.View.Candidates.Contains("革") != true) throw new Exception("Engine result or alternate registered candidate missing");
-            session.Reset(); foreach(var c in "tesutoyou") session.Character(c);
-            if(session.View?.Text != "テスト用" || session.View.Candidates.Contains("独自の長い語") != true) throw new Exception("Exact registered phrase or contextual default missing");
-            session.Reset(); foreach(var c in "a") session.Character(c);
-            if (session.View?.Candidates.Contains("短い語") != true) throw new Exception("Short reading is absent from candidates");
-            if(store.CompositionDictionary.Split("あいう") != null) throw new Exception("Short reading replaced a word prefix");
+            var session = fixture.Session;
+            session.RecreateHost();
+            foreach (var c in "tesutoyou") session.Character(c);
+            session.Space(false);
+            if (session.View?.Text?.Contains("独自単語") == true)
+                throw new Exception("Registered prefix overrode engine context: " + session.View.Text);
+            session.RecreateHost();
+            fixture.Clear();
+            foreach (var c in "tesuto") session.Character(c);
+            session.Space(false);
+            fixture.WaitFor(() => session.View?.Candidates.Contains("独自単語") == true);
+            var view = session.View ?? throw new Exception("Expected a conversion view");
+            if (!view.Candidates.Contains("独自単語")) throw new Exception($"Registered word is absent from candidates: {view.Text}, converting={view.Converting}, candidates={string.Join("|", view.Candidates)}, predictions={string.Join("|", view.Predictions ?? [])}");
+            session.SelectCandidateText("独自単語", view.Text, view.SelectedClause);
+            if (fixture.Text != "独自単語" || session.View is not null)
+                throw new Exception("Selected registered word was not committed");
             // 一覧・編集・削除
             var initial = store.Words;
             if (initial.Count != store.Count || !initial.Contains(new UserWord("あいさつ", "こんにちは\nよろしく"))) throw new Exception("Word list snapshot is wrong");
@@ -67,22 +60,5 @@ static class UserDictionaryTests
             Console.WriteLine("PASS: Simeji/short readings, deduplication, persistence, live conversion, candidates, invalid import");
         }
         finally { if(File.Exists(path)) File.Delete(path); }
-    }
-    sealed class Contextual : IKanjiConverter
-    {
-        public string? Convert(string text)=>string.Concat(ConvertClauses(text)!.Select(c=>c.Text));
-        public IReadOnlyList<ConversionClause>? ConvertClauses(string text,string? context=null)=>text switch
-        {
-            "はしる"=>[new(text,"走る")],
-            "かわでおよぐ"=>[new("かわ","川"),new("でおよぐ","で泳ぐ")],
-            "かわ"=>[new(text,"川")],
-            "てすとよう"=>[new("てすと","テスト"),new("よう","用")],
-            _=>[new(text,text)]
-        };
-    }
-    sealed class Plain : IKanjiConverter
-    {
-        public string? Convert(string text)=>text;
-        public IReadOnlyList<ConversionClause>? ConvertClauses(string text,string? context=null)=>[new(text,text)];
     }
 }

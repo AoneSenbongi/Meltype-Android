@@ -66,7 +66,9 @@ internal static class KeyboardInteractionTests
         if (CycleInputs(Kana12Keyboard.Rows[0][0]!) != "あいうえおぁぃぅぇぉ") throw new Exception("A-row garakei cycle is wrong");
         if (CycleInputs(Kana12Keyboard.Rows[1][0]!) != "たちつてとっ") throw new Exception("TA-row garakei cycle is wrong");
         if (CycleInputs(Kana12Keyboard.Rows[2][1]!) != "やゆよゃゅょ") throw new Exception("YA-row garakei cycle is wrong");
-        if (CycleInputs(Kana12Keyboard.Rows[3][1]!) != "わをんゎー") throw new Exception("WA-row garakei cycle is wrong");
+        var wa = Kana12Keyboard.Rows[3][1]!;
+        if (wa.Right?.Input != "ー" || wa.Down?.Input != "～") throw new Exception("WA-row flick is wrong");
+        if (CycleInputs(wa) != "わをんゎー") throw new Exception("WA-row garakei cycle is wrong");
         // 大⇔小キーと句読点キーの配置 (Gboard準拠)。
         var modifier = Kana12Keyboard.Rows[3][0]!;
         if (modifier.Tap.Kind != GodanActionKind.CycleKana || modifier.Left?.Kind != GodanActionKind.Dakuten ||
@@ -176,30 +178,19 @@ internal static class KeyboardInteractionTests
         if (!clips.Items.Contains("copied")) throw new Exception("Dismiss must retain clipboard history");
         // 連打で一周後に小さいかなへ進み、大⇔小タップで濁点が付く (セッション経由)。
         {
-            var shown = ""; var committedText = "";
-            var session = new AndroidInputSession(new Kana12PlainConverter(), _ => [], (op, text, _) =>
-            {
-                if (op == 0) shown = text;
-                else if (op == 1) { committedText += text; shown = ""; }
-                else if (op == 2) shown = "";
-            }, kana12Input: true);
+            using var fixture = new SessionFixture();
+            var session = fixture.Session;
             var aKey = Kana12Keyboard.Rows[0][0]!;
             var trace = new List<string>();
-            for (var i = 0; i < 6; i++) { session.Kana12Input(aKey, GodanDirection.Tap); trace.Add(committedText + shown); }
-            if (committedText + shown != "ぁ") throw new Exception("Garakei cycle trace: " + string.Join(";", trace.Select(s => string.Join(".", s.Select(c => ((int)c).ToString("X4"))))));
-            session.Reset(); committedText = ""; shown = "";
+            for (var i = 0; i < 6; i++) { session.Kana12Input(aKey, GodanDirection.Tap); trace.Add(fixture.Text); }
+            if (fixture.Text != "ぁ") throw new Exception("Garakei cycle trace: " + string.Join(";", trace.Select(s => string.Join(".", s.Select(c => ((int)c).ToString("X4"))))));
+            session.Reset(); fixture.Clear();
             session.Kana12Input(Kana12Keyboard.Rows[1][2]!, GodanDirection.Tap);
             session.Kana12Input(Kana12Keyboard.Rows[3][0]!, GodanDirection.Left);
-            if (committedText + shown != "ば") throw new Exception("Dakuten flick did not apply: codes=" + string.Join(",", (committedText + shown).Select(c => ((int)c).ToString("X4"))));
+            if (fixture.Text != "ば") throw new Exception("Dakuten flick did not apply: codes=" + string.Join(",", (fixture.Text).Select(c => ((int)c).ToString("X4"))));
             session.Kana12Input(Kana12Keyboard.Rows[3][0]!, GodanDirection.Tap);
-            if (committedText + shown != "ぱ") throw new Exception("Cycle tap did not reach handakuten: codes=" + string.Join(",", (committedText + shown).Select(c => ((int)c).ToString("X4"))));
+            if (fixture.Text != "ぱ") throw new Exception("Cycle tap did not reach handakuten: codes=" + string.Join(",", (fixture.Text).Select(c => ((int)c).ToString("X4"))));
         }
         Console.WriteLine("PASS: long press without extra letter, cancellation, Unicode cursor, clipboard bounds/privacy/expiry");
     }
-}
-
-sealed class Kana12PlainConverter : Meltype.Composition.IKanjiConverter
-{
-    public string? Convert(string text) => text;
-    public IReadOnlyList<Meltype.Composition.ConversionClause>? ConvertClauses(string text, string? context = null) => [new(text, text)];
 }

@@ -29,7 +29,17 @@ internal static class ReleaseDefaultsTests
   "EnglishFirstInput": false,
   "ContextualLearning": false,
   "ShowTypedKeys": false,
-  "LocalZenz": true
+  "TypedKeys": null,
+  "LiveConversion": true,
+  "LocalZenz": true,
+  "LocalNazuna": false,
+  "ConversionStartsAtLastClause": false,
+  "AtokConversionKeys": false,
+  "ZSymbols": true,
+  "SpaceAroundNumbers": false,
+  "KeigoMode": false,
+  "EnglishMentions": true,
+  "AutoDetection": true
 }
 """);
         var actual=JsonSerializer.SerializeToNode(new InputPreferences());

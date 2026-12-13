@@ -100,11 +100,8 @@ public static class Kana12Keyboard
         if (key.Label.Length == 1 && char.IsDigit(key.Label[0])) return [key.Tap];
         if (key.Label == "わ")
         {
-            var wa = new List<GodanAction>();
-            foreach (var action in new GodanAction?[] { key.Tap, key.Left, key.Up, key.Right, key.Down })
-                if (action is { Kind: GodanActionKind.Input } && wa.All(x => x.Input != action.Input)) wa.Add(action);
-            wa.Add(new("ゎ", "ゎ")); wa.Add(new("ー", "ー"));
-            return [.. wa];
+            // フリック割り当てにかかわらず、連打は従来の順で進む。
+            return [key.Tap, key.Left!, key.Up!, new("ゎ", "ゎ"), new("ー", "ー")];
         }
         var order = key.Label is "abc" or "def" or "ghi" or "jkl" or "mno" or "pqrs" or "tuv" or "wxyz"
             ? new GodanAction?[] { key.Tap, key.Up, key.Right, key.Down, key.Left }
