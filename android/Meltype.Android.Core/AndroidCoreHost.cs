@@ -195,6 +195,15 @@ public sealed class AndroidCoreHost : IDisposable
                 {
                     var clauses = _converter.ConvertClauses(fields[2], fields[1]);
                     if (clauses is null) return "";
+                    // 短い同音語が一音ずつに分かれた場合、一文節に伸ばした候補も確認する。
+                    // 第一候補が同じ場合だけまとめ、文脈で選んだ表記は優先する。
+                    if (clauses is [{ Reading.Length: 1 }, { Reading.Length: 1 }])
+                    {
+                        var displayed = clauses[0].Text + clauses[1].Text;
+                        var whole = _converter.Candidates(fields[2]);
+                        if (whole.Count > 1 && whole[0] == displayed)
+                            return fields[2] + UnitSeparator + string.Join(UnitSeparator, whole);
+                    }
                     return string.Join(RecordSeparator, clauses.Select(clause =>
                     {
                         var candidates = _converter.Candidates(clause.Reading);
