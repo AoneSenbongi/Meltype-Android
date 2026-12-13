@@ -46,12 +46,15 @@ internal static class GodanSymbolTests
                         input.RecreateHost();
                         comparison.Clear();
                         input.SetEnglish(english);
-                        foreach (var c in prefix) input.Character(c);
+                        var direct = "";
+                        foreach (var c in prefix)
+                            if (!input.Character(c) && english) direct += c;
                         if (godan) input.GodanInput(key, direction);
-                        else foreach (var c in action.Input) input.Character(c);
+                        else foreach (var c in action.Input)
+                            if (!input.Character(c) && english) direct += c;
                         var view = input.View?.Text;
                         input.Key(0x08);
-                        return (string.Concat(comparison.Edits.Select(edit => edit.Text)), view, input.View?.Text);
+                        return (direct + string.Concat(comparison.Edits.Select(edit => edit.Text)), view, input.View?.Text);
                     }
                     if (Run(true) != Run(false))
                         throw new Exception($"GODAN symbol differs from shared input: {key.Label}/{direction}/{prefix}/{english}");

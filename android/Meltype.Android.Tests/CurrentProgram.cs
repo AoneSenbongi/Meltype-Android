@@ -8,6 +8,16 @@ if (args is ["--import-dictionary", var source, var target])
     Console.WriteLine($"Imported: {result.Added}, skipped: {result.Skipped}, total: {store.Count}");
     return 0;
 }
+if (args is ["--zenz-boundary-local", var endpoint])
+{
+    ModelBoundaryTests.RunLocalModel(endpoint);
+    return 0;
+}
+if (args is ["--zenz-model", var model, var runtime])
+{
+    AndroidZenzTests.RunNative(model, runtime);
+    return 0;
+}
 if (args.Length != 0)
 {
     Console.Error.WriteLine("Unknown Android test option.");
@@ -18,15 +28,23 @@ Console.WriteLine("Core 1.8 Android suite. Pre-1.8 session tests awaiting migrat
 
 (Action Run, string Name)[] tests =
 [
+    (AndroidZenzTests.Run, nameof(AndroidZenzTests)),
+    (CandidateDisplayTests.Run, nameof(CandidateDisplayTests)),
     (AdaptiveInputTests.Run, nameof(AdaptiveInputTests)),
     (EditorCompositionTests.Run, nameof(EditorCompositionTests)),
     (LiveConversionTests.Run, nameof(LiveConversionTests)),
+    (ModelBoundaryTests.Run, nameof(ModelBoundaryTests)),
+    (TypingTimingTests.Run, nameof(TypingTimingTests)),
+    (TypingPauseTests.Run, nameof(TypingPauseTests)),
     (ModelNumberTests.Run, nameof(ModelNumberTests)),
     (DomainDictionaryTests.Run, nameof(DomainDictionaryTests)),
+    (GodanPrototypeTests.Run, nameof(GodanPrototypeTests)),
+    (GodanSettingsTests.Run, nameof(GodanSettingsTests)),
     (GodanBracketTests.Run, nameof(GodanBracketTests)),
     (GodanSymbolCompositionTests.Run, nameof(GodanSymbolCompositionTests)),
     (GodanSymbolTests.Run, nameof(GodanSymbolTests)),
     (BracketConversionTests.Run, nameof(BracketConversionTests)),
+    (Feature130Tests.Run, nameof(Feature130Tests)),
     (InputSettingTests.Run, nameof(InputSettingTests)),
     (AndroidUpdateTests.Run, nameof(AndroidUpdateTests)),
     (GodanKeyboardTests.Run, nameof(GodanKeyboardTests)),

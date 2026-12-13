@@ -18,7 +18,8 @@ internal sealed class SessionFixture : IDisposable
     private string _preedit = "";
     public string Text => _committed + _preedit;
 
-    public SessionFixture(Func<byte[], byte[]>? transport = null)
+    public SessionFixture(Func<byte[], byte[]>? transport = null, Func<string?>? clipboard = null, IContextEvaluator? zenz = null,
+        Func<Meltype.Ime.ImeField>? field = null)
     {
         Directory.CreateDirectory(DirectoryPath);
         Session = new AndroidInputSession(DirectoryPath, transport ?? (_ => []), (edits, view) =>
@@ -27,7 +28,7 @@ internal sealed class SessionFixture : IDisposable
             foreach (var edit in edits)
                 _committed = _committed[..Math.Max(0, _committed.Length - edit.DeleteBefore)] + edit.Text;
             _preedit = view?.Text ?? "";
-        }, field: () => new() { ShowTypingCandidates = true }, dispatch: _updates.Enqueue);
+        }, field: field ?? (() => new() { ShowTypingCandidates = true }), dispatch: _updates.Enqueue, clipboard: clipboard, zenz: zenz);
         Session.SetPreferences(new() { LearningEnabled = false });
     }
 

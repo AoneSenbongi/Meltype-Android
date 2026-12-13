@@ -4,26 +4,18 @@
   <ItemGroup>
     <!-- These assertions still depend on the pre-1.8 Android session or removed engines. -->
     <Compile Remove="Program.cs;
-                     AndroidZenzTests.cs;
-                     CandidateDisplayTests.cs;
                      ClauseReviewTests.cs;
                      ConversionSelectionTests.cs;
                      CorrectedWordBoundaryTests.cs;
-                     Feature130Tests.cs;
                      GodanCorrectionTests.cs;
                      GodanEditingTests.cs;
-                     GodanPrototypeTests.cs;
-                     GodanSettingsTests.cs;
                      GodanZenzTests.cs;
-                     ModelBoundaryTests.cs;
                      NeuralConversionTests.cs;
                      PersonalRomajiTests.cs;
                      PersonalTypoLearningTests.cs;
                      RuleBasedCorrectionTests.cs;
                      SemanticLearningTests.cs;
                      TouchCorrectionTests.cs;
-                     TypingPauseTests.cs;
-                     TypingTimingTests.cs;
                      UnifiedKeyboardTests.cs;
                      ZenzEvaluationTests.cs" />
   </ItemGroup>

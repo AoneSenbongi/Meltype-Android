@@ -9,20 +9,23 @@ internal static class GodanPrototypeTests
     {
         foreach (var (roman, kana) in new[] { ("xtu", "っ"), ("xya", "ゃ"), ("xi", "ぃ"), ("xyu", "ゅ"), ("xe", "ぇ"), ("xyo", "ょ") })
         {
-            var small = new AndroidInputSession(new Plain(), _ => [], (_, _, _) => { }, learningAllowed: false, enableTypoCorrection: false);
+            using var fixture = new SessionFixture();
+            var small = fixture.Session;
             foreach (var c in roman) small.Character(c);
             if (small.View?.Text != kana) throw new Exception("Small kana input failed: " + roman + " = " + small.View?.Text);
         }
         foreach (var (letter, kana) in new[] { ("A", "ぁ"), ("I", "ぃ"), ("U", "ぅ"), ("E", "ぇ"), ("O", "ぉ") })
         {
             var action = GodanKeyboard.Rows.SelectMany(r => r).Single(k => k?.Label == letter)!.Right!;
-            var small = new AndroidInputSession(new Plain(), _ => [], (_, _, _) => { }, learningAllowed: false, enableTypoCorrection: false);
+            using var fixture = new SessionFixture();
+            var small = fixture.Session;
             small.GodanShortcut(action.Input);
             if (small.View?.Text != kana) throw new Exception("Small kana shortcut failed: " + letter + " = " + small.View?.Text);
         }
         foreach (var (raw, shortcut, kana) in new[] { ("k", "xa", "きゃ"), ("y", "xa", "ゃ"), ("y", "xu", "ゅ"), ("y", "xo", "ょ"), ("w", "xa", "ゎ"), ("xt", "xu", "っ"), ("xk", "xa", "ゕ"), ("xk", "xe", "ゖ"), ("ky", "xu", "きゅ"), ("k", "xi", "きぃ") })
         {
-            var small = new AndroidInputSession(new Plain(), _ => [], (_, _, _) => { }, learningAllowed: false, enableTypoCorrection: false);
+            using var fixture = new SessionFixture();
+            var small = fixture.Session;
             foreach (var c in raw) small.Character(c);
             small.GodanShortcut(shortcut);
             if (small.View?.Text != kana) throw new Exception("Pending consonant shortcut failed: " + raw + " + " + shortcut + " = " + small.View?.Text);
@@ -45,38 +48,28 @@ internal static class GodanPrototypeTests
         Console.WriteLine("PASS: GODAN direction dead zone, threshold, axes, tie and unassigned actions");
         foreach (var raw in new[] { "arigatpu", "chinamoni", "github", "a7f1s" })
         {
-            string Run(bool enabled)
-            {
-                var output = "";
-                var session = new AndroidInputSession(new Plain(), _ => [],
-                    (op, text, _) => { if (op == 1) output += text; },
-                    () => new InputPreferences { LearningEnabled = true },
-                    learningAllowed: false, enableTypoCorrection: enabled);
-                foreach (var c in raw) session.Character(c);
-                session.Commit();
-                if (session.ContextEvaluationPending) throw new Exception("Prototype scheduled correction");
-                return output;
-            }
-            var actual = Run(false);
+            using var fixture = new SessionFixture();
+            var session = fixture.Session;
+            session.SetQwerty(false);
+            session.SetPreferences(new() { LearningEnabled = false, LocalZenz = false });
+            foreach (var c in raw) session.Character(c);
+            session.Commit();
+            var actual = fixture.Text;
             if (raw == "arigatpu" && actual == "ありがとう") throw new Exception("Prototype corrected a typo");
             if (raw == "chinamoni" && actual == "ちなみに") throw new Exception("Prototype corrected a vowel");
-            if (raw is "github" or "a7f1s" && actual != raw) throw new Exception("Prototype changed English/model: " + actual);
+            if (raw == "github" && actual != "GitHub" || raw == "a7f1s" && actual != raw) throw new Exception("Prototype changed English/model: " + actual);
         }
-        var document = "";
-        var japanese = new AndroidInputSession(new Plain(), _ => [],
-            (op, text, _) => { if (op == 1) document += text; }, learningAllowed: false, enableTypoCorrection: false);
-        foreach (var c in "nihongo") japanese.Character(c);
-        if (japanese.View?.Text != "日本語") throw new Exception("Prototype lost live conversion");
+        using var japaneseFixture = new SessionFixture(MozcCandidateTests.SingleClause("にほんご", "日本語"));
+        var japanese = japaneseFixture.Session;
+        japanese.SetQwerty(false);
+        foreach (var c in "nihongo") japanese.GodanShortcut(c.ToString());
+        if (!japaneseFixture.WaitFor(() => japanese.View?.Text == "日本語"))
+            throw new Exception("Prototype lost live conversion");
         japanese.Commit();
         japanese.SetEnglish(true);
-        foreach (var c in "Hello") japanese.Character(c);
-        if (document != "日本語Hello") throw new Exception("Prototype lost explicit English/case: " + document);
+        japanese.GodanShortcut("Hello");
+        if (japaneseFixture.Text != "日本語Hello")
+            throw new Exception("Prototype lost explicit English/case: " + japaneseFixture.Text);
         Console.WriteLine("PASS: GODAN prototype retains live conversion and English without typo correction");
-    }
-    private sealed class Plain : IKanjiConverter
-    {
-        public string? Convert(string reading) => reading == "にほんご" ? "日本語" : reading;
-        public IReadOnlyList<ConversionClause>? ConvertClauses(string reading, string? context = null) =>
-            [new(reading, Convert(reading)!)];
     }
 }

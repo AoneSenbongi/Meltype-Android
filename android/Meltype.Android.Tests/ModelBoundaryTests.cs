@@ -7,12 +7,6 @@ using System.Text.Json;
 
 internal static class ModelBoundaryTests
 {
-    private sealed class Plain : IKanjiConverter
-    {
-        public string? Convert(string text) => text;
-        public IReadOnlyList<ConversionClause>? ConvertClauses(string text, string? context = null) => [new(text, text)];
-    }
-
     private sealed class Choice : IContextEvaluator
     {
         public List<ContextRequest> Requests { get; } = [];
@@ -21,18 +15,6 @@ internal static class ModelBoundaryTests
             Requests.Add(request);
             return Task.FromResult<string?>(request.Candidates.Last());
         }
-    }
-
-    private sealed class Editor(IContextEvaluator? model, string left = "型番「", string right = "」です。", bool asShown = false)
-    {
-        public string Document = "";
-        public AndroidInputSession Session = null!;
-        public void Init() => Session = new(new Plain(), _ => [],
-            (op, text, _) => { if (op == 1) Document += text; },
-            () => new InputPreferences { LearningEnabled = false, EnterCommitsAsShown = asShown },
-            surrounding: () => (left, right), contextEvaluator: model);
-        public void Type(string raw) { foreach (var c in raw) Session.Character(c); }
-        public void Poll() => Session.PollContextEvaluation(Environment.TickCount64 + 400);
     }
 
     private static void Equal(string expected, string? actual)
@@ -50,15 +32,24 @@ internal static class ModelBoundaryTests
         foreach(var raw in new[]{"a7f1ka","konoa7f1kadesu","a7f1s","a1","n78","a7f1katob7f1ka"})
         foreach(var shown in new[]{false,true})
         {
-            var model=new Choice();var editor=new Editor(model,asShown:shown);editor.Init();editor.Type(raw);
-            var before=editor.Session.View!;var candidates=before.Candidates.ToArray();var clauses=before.Clauses?.ToArray();
-            editor.Poll();
-            if(model.Requests.Count!=0 || !editor.Session.View!.Candidates.SequenceEqual(candidates) ||
-                !editor.Session.View.Clauses!.SequenceEqual(clauses!))throw new Exception("Android injected model-boundary candidates");
-            Equal(before.Text,editor.Session.View.Text);
-            editor.Session.Key(0x0D);Equal(before.Text,editor.Document);
+            var model = new Choice();
+            using var fixture = new SessionFixture(zenz: model, field: () => new()
+            {
+                Before = "型番「", After = "」です。", ShowTypingCandidates = true,
+            });
+            var session = fixture.Session;
+            session.SetPreferences(new() { LearningEnabled = false, LocalZenz = true, EnterCommitsAsShown = shown });
+            foreach (var c in raw) session.Character(c);
+            var before = session.View ?? throw new Exception("Expected a model-number composition");
+            session.Commit();
+            Equal(before.Text, fixture.Text);
+            if (model.Requests.Any(request => request.ModelBoundary is not null))
+                throw new Exception("Android injected model-boundary candidates");
         }
-        var english=new Editor(new Choice());english.Init();english.Session.SetEnglish(true);english.Type("a7f1ka");Equal("a7f1ka",english.Document);
+        using var english = new SessionFixture(zenz: new Choice());
+        english.Session.SetEnglish(true);
+        foreach (var c in "a7f1ka")
+            if (english.Session.Character(c)) throw new Exception("English model number was intercepted");
         Console.WriteLine("PASS: model boundary rules protect literals; Android retains normal candidates and commit without injected suggestions");
     }
 

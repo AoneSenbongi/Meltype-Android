@@ -7,6 +7,9 @@ internal static class ModelNumberTests
 {
     public static void Run()
     {
+        using var fixture = new SessionFixture();
+        var session = fixture.Session;
+        session.SetPreferences(new() { FullWidthParentheses = false, LearningEnabled = false });
         foreach (var (raw, expected) in new[]
         {
             ("n78", "n78"), ("N78", "N78"), ("n7", "n7"), ("m1234", "m1234"),
@@ -18,9 +21,8 @@ internal static class ModelNumberTests
             ("i18n", "i18n"), ("l10n", "l10n"), ("h2o", "h2o")
         }.Concat("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ".Select(c => ($"{c}78", $"{c}78"))))
         {
-            using var fixture = new SessionFixture();
-            var session = fixture.Session;
-            session.SetPreferences(new() { FullWidthParentheses = false, LearningEnabled = false });
+            session.RecreateHost();
+            fixture.Clear();
             foreach (var c in raw) session.Character(c);
             if (session.View?.Text != expected)
                 throw new Exception($"Model preview {raw}: expected '{expected}', got '{session.View?.Text}'");
@@ -50,6 +52,9 @@ internal static class ModelNumberTests
     private static void RunEmbedded()
     {
         var failures = new List<string>();
+        using var fixture = new SessionFixture();
+        var session = fixture.Session;
+        session.SetPreferences(new() { FullWidthParentheses = false, LearningEnabled = false });
         foreach (var (raw, expected) in new[]
         {
             ("a7f1s", "a7f1s"), ("A7F1S", "A7F1S"), ("a7f1s2", "a7f1s2"),
@@ -71,9 +76,8 @@ internal static class ModelNumberTests
             {
                 if (actual != expected) failures.Add($"{raw} {stage}: expected '{expected}', got '{actual}'");
             }
-            using var fixture = new SessionFixture();
-            var session = fixture.Session;
-            session.SetPreferences(new() { FullWidthParentheses = false, LearningEnabled = false });
+            session.RecreateHost();
+            fixture.Clear();
             foreach (var c in raw) session.Character(c);
             Check("preview", session.View?.Text);
             session.Commit(); Check("commit", fixture.Text);
