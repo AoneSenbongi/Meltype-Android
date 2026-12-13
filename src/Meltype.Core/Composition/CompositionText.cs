@@ -1,600 +1,562 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 Yukishiro
+// Copyright (C) 2026 Meltype Contributors
 
+using System.Collections.Immutable;
 using System.Text;
-using Meltype.Config;
+using Meltype.Input;
+using Meltype.Detection;
+using Meltype.Dictionary;
+using Meltype.Libraries.Chars;
+using Meltype.Notation;
 
 namespace Meltype.Composition;
 
 /// <summary>変換ボックスの表示形式。Auto 以外は F6〜F10 などでユーザーが明示的に選んだもの。</summary>
-public enum DisplayMode { Auto, Hiragana, Katakana, FullWidthAlphanumeric, HalfWidthAlphanumeric, HalfWidthKatakana }
+internal enum DisplayMode { Auto, Hiragana, Katakana, FullWidthAlphanumeric, HalfWidthAlphanumeric, HalfWidthKatakana }
 
 /// <summary>英字 (F9 / F10) で見せるときの大文字・小文字。F9 / F10 を続けて押すと 打ったまま → すべて大文字 → 先頭だけ大文字 と切り替わる。</summary>
-public enum LetterCase { AsTyped, Upper, Capitalized }
-
-/// <summary>
-/// 変換ボックス内の 1 単位。ローマ字 1 音 (きょ, っ, ん …)・ローマ字として読めなかった英字 1 文字・記号 1 文字のいずれか。
-/// Raw は実際に打った文字 (英語として表示するときに使う)。
-/// </summary>
-public readonly record struct CompositionUnit(string Kana, string Raw);
-
-/// <summary>表示上のひとまとまり。英語と判定した区間は英字のまま、それ以外は日本語 (かな/漢字)。</summary>
-public readonly record struct CompositionSegment(bool IsEnglish, string Kana, string Raw)
-{
-    public bool IsProtected { get; init; }
-}
+internal enum LetterCase { AsTyped, Upper, Capitalized }
 
 /// <summary>
 /// 未確定の入力。打ったそばからローマ字をかな 1 音ずつの単位にしていき、まだ音にならない子音
 /// (k, ky, n …) だけを Pending に残す。BackSpace は 1 音ずつ消える。
 /// 英単語の判定は区間ごとに行うので、「きょうは google」のように日本語の後ろの英単語だけが英字になる。
 /// </summary>
-public sealed class CompositionText
+internal static partial class CompositionText
 {
-    private readonly List<CompositionUnit> _units = [];
-    private readonly StringBuilder _pending = new();
-    private readonly CompositionDetector _detector;
+    /// <summary>
+    /// 英語 / 日本語の学習を引く文脈: 前が英語か (true)・日本語か (false)。設定「英語 / 日本語の学習を前の文脈ごとに分ける」が OFF なら null。
+    /// </summary>
+    public static bool? LearningContext(TextEnv env) => LearnedLanguages(env).Context;
 
-    public CompositionText(CompositionDetector detector) => _detector = detector;
+    /// <summary>判定に使う英語 / 日本語の学習。打った英字を読み直す断片は、読み直す元の入力のものを使う。</summary>
+    public static LanguageLearning LearnedLanguages(TextEnv env) =>
+        env.Fragment is { } origin ? origin.Languages : new(env.Languages, env.Settings.ContextualLearning ? env.Context().PrecedingEnglish : null);
 
-    public bool FullWidthCommaPeriod { get; set; }
-    public Func<char?> CommaOverride { get; set; } = () => null;
-    public Func<char?> PeriodOverride { get; set; } = () => null;
+    /// <summary><see cref="LearnedLanguages"/> の学習だけ。文脈 (<see cref="TextEnv.Context"/>) を計算しない。</summary>
+    private static LanguageMemory? LearnedMemory(TextEnv env) => env.Fragment is { } origin ? origin.Languages.Memory : env.Languages;
 
-    public IReadOnlyList<CompositionUnit> Units => _units;
-    public string Pending => _pending.ToString();
-    public bool IsEmpty => _units.Count == 0 && _pending.Length == 0;
-    public DisplayMode Mode { get; set; } = DisplayMode.Auto;
+    /// <summary>
+    /// 打った英字の一部を読み直すために作る断片に渡すもの。env は読み直す元の入力のもの。
+    /// 断片は設定によらず既定の設定 (自動判定・z の記号・/ のまま) で読む。英語 / 日本語の学習は元の入力のもの。
+    /// </summary>
+    public static TextEnv FragmentEnv(TextEnv env) =>
+        new(env.Detector, FragmentSettings) { Fragment = new FragmentOrigin(LearnedLanguages(env)), Context = () => TextContext.None };
 
-    /// <summary>英字 (F9 / F10) で見せるときの大文字・小文字。確定・取り消しで戻る。</summary>
-    public LetterCase Case { get; set; } = LetterCase.AsTyped;
+    private static readonly Config.Settings FragmentSettings = new();
 
-    /// <summary>自動判定の強さ (設定)。</summary>
-    public Func<DetectionLevel> Level { get; set; } = () => DetectionLevel.Balanced;
+    public static IReadOnlyList<CompositionUnit> Units(TextReading state) => state.Units;
+    public static string Pending(TextReading state) => state.Pending.ToString();
+    public static bool IsEmpty(TextReading state) => state.Units.Count == 0 && state.Pending.Length == 0;
 
-    /// <summary>この入力だけ判定の強さを変える (手動のときに Tab で提案を受け入れる)。確定・取り消しで戻る。</summary>
-    public DetectionLevel? LevelOverride { get; set; }
+    /// <summary>打ったものを、確定に使う読みにしたもの。表示・変換・確定はこれを読む。打ったものと env が同じなら前の結果を使う。</summary>
+    public static TextReading Read(CompositionTextState state, TextEnv env) => CompositionText.Derive(state, env).Read;
 
-    private DetectionLevel EffectiveLevel => LevelOverride ?? Level();
+    /// <summary>打ったものを 1 要素ずつ読んだだけのもの (数字の後ろの単位・笑いの w の前)。単位の打った文字の位置が、打ったものの要素の位置と一致する。</summary>
+    internal static TextReading Typed(CompositionTextState state, TextEnv env) => CompositionText.Derive(state, env).Typed;
 
-    /// <summary>かな入力 (JIS) か。かな入力では <see cref="AppendKana"/> で 1 キー 1 文字ずつ入れる。</summary>
-    public bool KanaInput { get; set; }
+    /// <summary>打った英字の一部 raw を、断片の env (<see cref="FragmentEnv"/>) で読んだもの。</summary>
+    private static TextReading Fragment(string raw, TextEnv env) => CompositionText.Typed(CompositionText.OfLetters(raw), FragmentEnv(env));
 
-    /// <summary>句読点の組み合わせ (設定)。, と . (かな入力の 、 。 のキー) で入れる文字。</summary>
-    public PunctuationStyle Punctuation { get; set; } = PunctuationStyle.Japanese;
+    /// <summary>読みの途中を直していたら、カーソルを外す (末尾にする)。打ちかけのローマ字は、後ろの読みの単位の前で確定させる (<see cref="ReadKept"/>)。</summary>
+    public static CompositionTextState MergeTail(CompositionTextState state) => state.Caret is null ? state : state with { Caret = null };
 
-    /// <summary>読点 (、 か ，)。</summary>
-    private char Comma => CommaOverride() ?? (Punctuation is PunctuationStyle.FullWidthCommaPeriod or PunctuationStyle.FullWidthCommaKuten ? '，' : '、');
+    /// <summary>カーソルより後ろに読みがある (読みの途中を直している)。</summary>
+    public static bool HasTail(CompositionTextState state) => state.Caret is { } caret && caret < state.Keys.Count;
 
-    /// <summary>句点 (。 か ．)。</summary>
-    private char Period => PeriodOverride() ?? (Punctuation is PunctuationStyle.FullWidthCommaPeriod or PunctuationStyle.ToutenFullWidthPeriod ? '．' : '。');
+    /// <summary>
+    /// 読みの途中を直すカーソルを動かす (← → Home End)。打ちかけのローマ字があれば動かさない。動かしたら、動かした後の値。
+    /// ← と Home は、カーソルより前を見えている読みの単位どおりの打った要素にする (確定・変換に進んだ範囲で直した読みも、見えていたまま)。
+    /// </summary>
+    public static CompositionTextState? MoveCaret(CompositionTextState state, TextEnv env, int vk)
+    {
+        var reading = CompositionText.Read(state, env);
+        if (reading.Pending.Length > 0) return null;
+        var tail = state.Keys.Skip(state.Caret ?? state.Keys.Count);
+        switch (vk)
+        {
+            case VirtualKeys.Left when reading.Units.Count > 0:
+                var before = CompositionText.UnitKeys(reading.Units.SkipLast(1)).ToList();
+                return state with { Keys = [.. before, .. CompositionText.UnitKeys([reading.Units[^1]]), .. tail], Caret = before.Count, Settled = null };
+            case VirtualKeys.Right when CompositionText.HasTail(state):
+                return state with { Caret = state.Caret + CompositionText.FirstUnitKeys(state) };
+            case VirtualKeys.Home:
+                return state with { Keys = [.. CompositionText.UnitKeys(reading.Units), .. tail], Caret = 0, Settled = null };
+            case VirtualKeys.End:
+                return CompositionText.MergeTail(state);
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>カーソルのすぐ後ろの単位を消す (Delete)。</summary>
+    public static CompositionTextState RemoveNext(CompositionTextState state) =>
+        state with { Keys = state.Keys.RemoveRange(state.Caret!.Value, CompositionText.FirstUnitKeys(state)) };
+
+    // カーソルのすぐ後ろの単位の要素の数 (Kept と、続く KeptRaw)
+    private static int FirstUnitKeys(CompositionTextState state)
+    {
+        var start = state.Caret!.Value;
+        var end = start + 1;
+        while (end < state.Keys.Count && state.Keys[end] is TypedKey.KeptRaw) end++;
+        return end - start;
+    }
+
+    /// <summary>単位どおりに読む打った要素 (<see cref="TypedKey.Kept"/>・<see cref="TypedKey.KeptRaw"/>)。</summary>
+    private static IEnumerable<TypedKey> UnitKeys(IEnumerable<CompositionUnit> units) =>
+        units.SelectMany(u => u.Raw.Select((c, i) => i == 0 ? (TypedKey)new TypedKey.Kept(c, u.Kana) : new TypedKey.KeptRaw(c)));
+
+    /// <summary>カーソルより後ろに見えている文字 (読みの途中を直している間だけ。ひらがなで見せる)。</summary>
+    public static string TailText(CompositionTextState state) =>
+        state.Caret is { } caret ? string.Concat(state.Keys.Skip(caret).OfType<TypedKey.Kept>().Select(k => k.Value)) : "";
+
+    /// <summary>読みの途中を直している値の、カーソルより前だけの値 (打つ・消す・読むのはここ)。</summary>
+    private static CompositionTextState BeforeCaret(CompositionTextState state)
+    {
+        if (Prefixes.TryGetValue(state, out var cached)) return cached;
+        var before = state with { Keys = state.Keys.GetRange(0, state.Caret!.Value), Caret = null };
+        Prefixes.Set(state, before);
+        return before;
+    }
+
+    /// <summary>カーソルより前を before にした値。</summary>
+    private static CompositionTextState WithBeforeCaret(CompositionTextState state, CompositionTextState before) =>
+        before with { Keys = before.Keys.AddRange(state.Keys.Skip(state.Caret!.Value)), Caret = before.Keys.Count };
+
+    /// <summary>打った文字を、ローマ字入力で打った文字の並びにする (打った英字の一部を読み直す断片)。</summary>
+    public static CompositionTextState OfLetters(string raw) => new() { Keys = [.. raw.Select(c => (TypedKey)new TypedKey.Letter(c))] };
+
+    private static CompositionTextState Add(CompositionTextState state, TypedKey key)
+    {
+        if (state.Caret is not null) return CompositionText.WithBeforeCaret(state, CompositionText.Add(CompositionText.BeforeCaret(state), key));
+        var next = state with { Keys = state.Keys.Add(key) };
+        Befores.Set(next, state);
+        return next;
+    }
+
+    /// <summary>値ごとの読んだ結果。表示の形などが値ごとに違うので、値 (参照) ごとに持つ。</summary>
+    private sealed record Reading(ReadingKey Key, TextReading Typed, TextReading Read);
+
+    // 控えはスレッドごとに、最近読んだ値だけ持つ。取りこぼしても読み直すだけで結果は同じ。
+    // ConditionalWeakTable は値ごとに GC の dependent handle を作り、1 キーごとに値を作るので GC の停止が倍近くになった
+    private const int RecentCount = 8;
+
+    private sealed class ReadingCaches
+    {
+        public Recent<CompositionTextState, Reading> Readings { get; } = new(RecentCount, ReferenceEqualityComparer.Instance);
+        public Recent<ImmutableList<TypedKey>, KeysReading> ByKeys { get; } = new(RecentCount, ReferenceEqualityComparer.Instance);
+        public Recent<CompositionTextState, CompositionTextState> Befores { get; } = new(RecentCount, ReferenceEqualityComparer.Instance);
+        public Recent<Settlement, SettledReadingEntry> Settlements { get; } = new(RecentCount, ReferenceEqualityComparer.Instance);
+        public Recent<CompositionTextState, CompositionTextState> Prefixes { get; } = new(RecentCount, ReferenceEqualityComparer.Instance);
+    }
+
+    private static readonly ThreadLocal<ReadingCaches> Caches = new(() => new());
+
+    private static Recent<CompositionTextState, Reading> Readings => Caches.Value!.Readings;
+    private static Recent<ImmutableList<TypedKey>, KeysReading> ByKeys => Caches.Value!.ByKeys;
+    private static Recent<CompositionTextState, CompositionTextState> Befores => Caches.Value!.Befores;
+    private static Recent<Settlement, SettledReadingEntry> Settlements => Caches.Value!.Settlements;
+    private static Recent<CompositionTextState, CompositionTextState> Prefixes => Caches.Value!.Prefixes;
+
+    /// <summary>
+    /// 打ったものの並び (Keys) ごとの読んだ結果。with で表示の形だけを変えた値も、同じ並びの読みと区間分けを使う。
+    /// Replayed は、打ったものを読んで英数字の間の - を決める前。Reads は、表示の形・提案の受け入れごとの、仕上げた読み (<see cref="Finish"/>)。
+    /// Segments は、その並びを読んだ単位の区間分け (<see cref="SegmentsKey"/> ごと)。
+    /// </summary>
+    private sealed class KeysReading(ReadingKey key, CompositionTextState template, TextReading replayed, TextReading typed)
+    {
+        public ReadingKey Key { get; } = key;
+        public CompositionTextState Template { get; } = template;
+        public TextReading Replayed { get; } = replayed;
+        public TextReading Typed { get; } = typed;
+        public Recent<(DisplayMode Mode, bool SuggestionAccepted), TextReading> Reads { get; } = new(2, EqualityComparer<(DisplayMode, bool)>.Default);
+        // 打ったものを読んだだけの単位・仕上げた単位・確定・変換に進んだ範囲を含む単位で、区切り方が 3 つ以上になることがある
+        public Recent<string, SegmentsReading> Segments { get; } = new(4, StringComparer.Ordinal);
+    }
+
+    // Befores: 1 要素を足した値 → 足す前の値。読むときに、足す前の値の読みの続きから読む (長い入力で 1 キーごとに全体を読み直さない)。読んだら消す。
+
+    // 1 キーごとに、表示・Space の扱いなどで何度も読む。笑いの w の判定などは英単語の辞書を引くので、同じ打ったものと env なら前の結果を使う
+    private static Reading Derive(CompositionTextState state, TextEnv env)
+    {
+        if (state.Caret is not null) return CompositionText.Derive(CompositionText.BeforeCaret(state), env);
+        var key = CompositionText.ReadingKeyOf(env);
+        if (Readings.TryGetValue(state, out var cached) && cached.Key == key) return cached;
+        var keys = CompositionText.KeysReadingOf(state, env, key);
+        Befores.Remove(state);
+        var typed = CompositionText.Bind(keys.Typed, state);
+        var mode = (state.Mode, state.SuggestionAccepted);
+        TextReading read;
+        if (keys.Reads.TryGetValue(mode, out var fixedReading)) read = CompositionText.Bind(fixedReading, state);
+        else
+        {
+            read = CompositionText.Finished(typed, state, env);
+            keys.Reads.Set(mode, read);
+        }
+        var reading = new Reading(key, typed, read);
+        Readings.Set(state, reading);
+        return reading;
+    }
+
+    private static ReadingKey ReadingKeyOf(TextEnv env) =>
+        new(env.Detector, env.Settings, env.Fragment, env.Context(), LearnedMemory(env), LearnedMemory(env)?.Version ?? -1);
+
+    /// <summary>打ったものを読んだだけの typed に、確定・変換に使う読みの仕上げ (<see cref="Finish"/>) をかけた読み。</summary>
+    private static TextReading Finished(TextReading typed, CompositionTextState state, TextEnv env)
+    {
+        var read = typed.Clone(state);
+        CompositionText.Finish(read, env);
+        return read;
+    }
+
+    /// <summary>
+    /// 確定・変換に進んだ範囲 settled を読んだ単位。その範囲を、進んだときの表示の形で、入力途中の子音で終わる並びも直して読む。
+    /// 入力途中の子音は確定させない (続けて打った文字とつなげて読む: kan + Space + a は かな)。
+    /// </summary>
+    private static TextReading SettledReading(CompositionTextState state, Settlement settled, TextEnv env, ReadingKey key)
+    {
+        if (Settlements.TryGetValue(settled, out var cached) && cached.Key == key && CompositionText.SameInput(cached.Template, state)) return cached.Reading;
+        var prefix = state with { Keys = settled.Count == state.Keys.Count ? state.Keys : state.Keys.GetRange(0, settled.Count), Mode = settled.Mode, Settled = settled.Previous };
+        var read = CompositionText.Finished(CompositionText.KeysReadingOf(prefix, env, key).Typed, prefix, env);
+        read.SettledUnits = read.Units.Count;
+        Settlements.Set(settled, new SettledReadingEntry(key, prefix, read));
+        return read;
+    }
+
+    private sealed record SettledReadingEntry(ReadingKey Key, CompositionTextState Template, TextReading Reading);
+
+    /// <summary>確定・変換に進んだ: 今までに打った範囲を、今の表示の形で読んだ形に決める (<see cref="CompositionTextState.Settled"/>)。</summary>
+    public static CompositionTextState Settle(CompositionTextState state) =>
+        state.Settled is { } settled && settled.Count == state.Keys.Count && settled.Mode == state.Mode ? state : state with { Settled = new Settlement(state.Keys.Count, state.Mode, state.Settled) };
+
+    /// <summary>
+    /// 自動判定の表示で確定するときの値 (F6〜F10 で表示の形を選ぶ前に見えていた形)。確定・変換に進んだ範囲も、自動判定の表示で読む。
+    /// </summary>
+    public static CompositionTextState Automatic(CompositionTextState state) =>
+        CompositionText.Settle(state with { Mode = DisplayMode.Auto, Settled = AutomaticSettlement(state.Settled) });
+
+    private static Settlement? AutomaticSettlement(Settlement? settled) =>
+        settled is null ? null : settled with { Mode = DisplayMode.Auto, Previous = AutomaticSettlement(settled.Previous) };
+
+    /// <summary>読み reading を、値 state の表示の形・flag で読むもの。reading がその値の読みならそのまま使う。</summary>
+    private static TextReading Bind(TextReading reading, CompositionTextState state) => ReferenceEquals(reading.State, state) ? reading : reading.Clone(state);
+
+    private static KeysReading KeysReadingOf(CompositionTextState state, TextEnv env, ReadingKey key)
+    {
+        if (ByKeys.TryGetValue(state.Keys, out var cached) && cached.Key == key && CompositionText.SameInput(cached.Template, state)) return cached;
+        TextReading replayed;
+        if (Befores.TryGetValue(state, out var before) && ByKeys.TryGetValue(before.Keys, out var previous) && previous.Key == key && CompositionText.SameInput(previous.Template, state))
+        {
+            replayed = previous.Replayed.Clone(state);
+            state.Keys[^1].ReadInto(replayed, env);
+        }
+        else
+        {
+            // 確定・変換に進んだ範囲は、進んだときの読みから続ける
+            replayed = state.Settled is { } settled ? CompositionText.SettledReading(state, settled, env, key).Clone(state) : new TextReading(state);
+            foreach (var typedKey in state.Keys.Skip(state.Settled?.Count ?? 0)) typedKey.ReadInto(replayed, env);
+        }
+        var typed = replayed.Clone(state);
+        CompositionText.JoinHyphens(typed, env);
+        var reading = new KeysReading(key, state, replayed, typed);
+        ByKeys.Set(state.Keys, reading);
+        return reading;
+    }
+
+    /// <summary>打ったものを読んだ単位が同じになる値か (入力の始めに決まる flag が同じ)。</summary>
+    private static bool SameInput(CompositionTextState a, CompositionTextState b) =>
+        (a.Options.KanaInput, a.Options.SlashAtStart, a.Options.Symbols, a.SuggestionAccepted) == (b.Options.KanaInput, b.Options.SlashAtStart, b.Options.Symbols, b.SuggestionAccepted) &&
+        a.Settled == b.Settled;
+
+    /// <summary>区間分けの控え。Reasons は区切りを選んだ理由 (確定のログ用)。</summary>
+    private sealed record SegmentsReading(LanguageMemory? Memory, IReadOnlyList<CompositionSegment> Segments, List<Func<string>> Reasons);
+
+    /// <summary>単位の区間分けの控え (打ったものの並びごと)。並びの読みを作る前 (読みを作る途中) は無い。</summary>
+    private static Recent<string, SegmentsReading>? SegmentsCacheOf(TextReading state) => ByKeys.TryGetValue(state.State.Keys, out var keys) ? keys.Segments : null;
+
+    private static bool EffectiveManual(TextReading state, TextEnv env) => !state.SuggestionAccepted && !env.Settings.AutoDetection;
 
     /// <summary>
     /// かな入力の 1 キー。raw はそのキーの英字 (英単語の判定と、英語として見せるときに使う)。
     /// 濁点・半濁点は直前のかなに付ける (か + ゛ → が)。
     /// </summary>
-    public void AppendKana(char raw, char kana)
+    internal static void ReadKana(TextReading state, char raw, char kana)
     {
-        // 、 。 のキーも設定の句読点にする。
-        if (kana == '、') kana = Comma;
-        else if (kana == '。') kana = Period;
-        if (kana is '゛' or '゜' && _units.Count > 0 && _units[^1].Kana.Length == 1 &&
-            Detection.KanaDetector.Combine(_units[^1].Kana[0], kana) is { } combined)
+        if (kana is '゛' or '゜' && state.Units.Count > 0 && state.Units[^1].Kana.Length == 1 &&
+            Detection.KanaDetector.Combine(state.Units[^1].Kana[0], kana) is { } combined)
         {
-            var last = _units[^1];
-            _units[^1] = new CompositionUnit(combined.ToString(), last.Raw + raw);
+            var last = state.Units[^1];
+            state.Units[^1] = new CompositionUnit(combined.ToString(), last.Raw + raw);
             return;
         }
-        _units.Add(new CompositionUnit(kana.ToString(), raw.ToString()));
+        state.Units.Add(new CompositionUnit(kana.ToString(), raw.ToString()));
     }
 
-    /// <summary>大⇔小キー: 直前の 1 文字を濁音/半濁音にする。出来なければ false。</summary>
-    public bool TryAppendDakuten(bool handakuten)
+    public static CompositionTextState AppendKana(CompositionTextState state, char raw, char kana) => CompositionText.Add(state, new TypedKey.Kana(raw, kana));
+
+    internal static CompositionTextState? EditLastKana(CompositionTextState state, TextEnv env, KanaEdit edit)
     {
-        if (_units.Count == 0) return false;
-        var last = _units[^1];
-        if (last.Kana.Length == 0) return false;
-        var mark = handakuten ? '゜' : '゛';
-        var combined = Detection.KanaDetector.Combine(last.Kana[^1], mark)
-            ?? (handakuten ? KanaChars.ToHandakuten(last.Kana[^1]) : null);
-        if (combined is not { } next) return false;
-        _units[^1] = new CompositionUnit(last.Kana[..^1] + next, last.Raw + mark);
-        return true;
+        var reading = Typed(state, env);
+        if (IsAlphanumeric(reading, env) || reading.Pending.Length != 0 || reading.Units.Count == 0 ||
+            reading.Units[^1] is not { Kana.Length: > 0, Raw.Length: > 0 } last) return null;
+        var current = last.Kana[^1];
+        const string plain = "あいうえおやゆよつわかけ";
+        const string small = "ぁぃぅぇぉゃゅょっゎゕゖ";
+        const string ha = "はひふへほ";
+        const string ba = "ばびぶべぼ";
+        const string pa = "ぱぴぷぺぽ";
+        const string unvoiced = "かきくけこさしすせそたちつてとはひふへほう";
+        const string voiced = "がぎぐげござじずぜぞだぢづでどばびぶべぼゔ";
+        char? Map(string from, string to) => from.IndexOf(current) is var i && i >= 0 ? to[i] : null;
+        var smallLarge = Map(small, plain) ?? Map(plain, small);
+        var next = edit switch
+        {
+            KanaEdit.SmallLarge => smallLarge,
+            KanaEdit.Cycle => smallLarge ?? Map(pa, ha) ?? Map(ba, pa) ?? Map(voiced, unvoiced) ?? Map(unvoiced, voiced),
+            KanaEdit.Voiced => Map(unvoiced, voiced),
+            KanaEdit.SemiVoiced => Map(ha, pa) ?? Map(ba, pa),
+            _ => null,
+        };
+        if (next is not { } value) return null;
+        var end = state.Caret ?? state.Keys.Count;
+        if (last.Raw.Length > end) return null;
+        var replacement = UnitKeys([last with { Kana = last.Kana[..^1] + value }]);
+        var keys = state.Keys.RemoveRange(end - last.Raw.Length, last.Raw.Length)
+            .InsertRange(end - last.Raw.Length, replacement);
+        return state with { Keys = keys, Settled = null };
     }
 
-    /// <summary>大⇔小キー: 直前の 1 文字を小書き/通常に切り替える。出来なければ false。</summary>
-    public bool ToggleSmallLast()
+    /// <summary>キー以外から入った読み (選んだ候補の読みなど) を足す。</summary>
+    public static CompositionTextState AppendReading(CompositionTextState state, string kana) => kana.Aggregate(state, (s, c) => CompositionText.Add(s, new TypedKey.Reading(c)));
+
+    /// <summary>かな配列の打鍵。単打は JIS かな同様、英語と判定できるようにする。シフトとの組み合わせは表示だけに使う。</summary>
+    public static CompositionTextState AppendLayoutKana(CompositionTextState state, string kana, string keys, bool repeat)
     {
-        for (var i = _units.Count - 1; i >= 0; i--)
+        if (kana is [var sound] && keys is [var key])
         {
-            var unit = _units[i];
-            if (unit.Kana.Length == 0) continue;
-            var last = unit.Kana[^1];
-            var large = KanaChars.ToLarge(last);
-            var next = large ?? KanaChars.ToSmall(last);
-            if (next is null) return false;
-            var marker = large is not null ? "大" : "小";
-            _units[i] = new CompositionUnit(unit.Kana[..^1] + next, unit.Raw + marker);
-            return true;
+            if (!repeat) return AppendKana(state, key, sound);
+            // 長押しで増えたかなは、最初の打鍵も含めて英単語にはしない (W の長押し → かかか)。
+            var last = (state.Caret ?? state.Keys.Count) - 1;
+            if (last >= 0 && state.Keys[last] is TypedKey.Kana previous && previous.Key == key && previous.Value == sound)
+                state = state with { Keys = state.Keys.SetItem(last, new TypedKey.Reading(sound, keys)) };
         }
-        return false;
+        for (var i = 0; i < kana.Length; i++)
+            state = Add(state, new TypedKey.Reading(kana[i], i == 0 ? keys : ""));
+        return state;
     }
 
-    /// <summary>大⇔小キーのタップ: 小書き/通常を優先し、対象外は清音/濁音/半濁音を切り替える。</summary>
-    public bool CycleKanaVariant()
+    public static CompositionTextState Append(CompositionTextState state, char c) => CompositionText.Add(state, new TypedKey.Letter(c));
+
+    /// <summary>読みの英字。</summary>
+    public static string Raw(TextReading state) => string.Concat(state.Units.Select(u => u.Raw)) + state.Pending;
+
+    /// <summary>
+    /// 英数字の間に打った - (J-core・p-hub) を、長音ではなく半角の - にする。打った時点では後ろが分からないので、読みを作った後に決める。
+    /// かなにならずに残った英字 (p-hub の p、kyouhapt-query-digest の t) の後の - は長音ではない。かなになった ん (n-to) の後は長音
+    /// </summary>
+    private static void JoinHyphens(TextReading state, TextEnv env)
     {
-        for (var i = _units.Count - 1; i >= 0; i--)
+        for (var i = 1; i < state.Units.Count; i++)
         {
-            var unit = _units[i];
-            if (unit.Kana.Length == 0) continue;
-            var last = unit.Kana[^1];
-            char? next = KanaChars.ToLarge(last)
-                ?? KanaChars.ToSmall(last)
-                ?? KanaChars.ToBaseFromHandakuten(last)
-                ?? KanaChars.ToHandakuten(last)
-                ?? KanaChars.ToBaseFromVoiced(last)
-                ?? Detection.KanaDetector.Combine(last, '゛');
-            if (next is not { } value) return false;
-            var marker = KanaChars.ToLarge(last) is not null ? "大"
-                : KanaChars.ToSmall(last) is not null ? "小"
-                : value is 'ぱ' or 'ぴ' or 'ぷ' or 'ぺ' or 'ぽ' ? "゜" : "゛";
-            _units[i] = new CompositionUnit(unit.Kana[..^1] + value, unit.Raw + marker);
-            return true;
+            if (state.Units[i] is not { Raw: "-", Kana: "ー" or "-" } hyphen) continue;
+            var previous = state.Units[i - 1];
+            // すぐ後ろに打ったのが英数字 (かな入力のかなのキーは除く)
+            var next = i + 1 < state.Units.Count
+                ? state.Units[i + 1] is { Raw: [var c, ..] } unit && (!state.KanaInput || unit.Kana == unit.Raw) ? c : (char?)null
+                : state.Pending.Length > 0 ? state.Pending[0] : null;
+            var joins = previous.Raw is [.., var before] && char.IsAsciiLetterOrDigit(before) && next is { } after && char.IsAsciiLetterOrDigit(after) &&
+                (previous.Kana == previous.Raw && previous.Raw.All(char.IsAsciiLetterLower) || TypedMarks.JoinsName(state.Units, i, env));
+            state.Units[i] = hyphen with { Kana = joins ? "-" : "ー" };
         }
-        return false;
     }
 
-    /// <summary>打った文字そのもの。</summary>
-    public string Raw => string.Concat(_units.Select(u => u.Raw)) + _pending;
-
-    public void Append(char c)
+    internal static void ReadKept(TextReading state, TextEnv env, char raw, string kana)
     {
-        if (c is 'h' or 'j' or 'k' or 'l' && Pending == "z" &&
-            (_units.Count == 0 || !char.IsAsciiLetter(_units[^1].Raw[^1])))
-        {
-            _pending.Length--;
-            Normalize(final: true);
-            var arrow = c switch { 'h' => "←", 'j' => "↓", 'k' => "↑", _ => "→" };
-            _units.Add(new CompositionUnit(arrow, arrow));
-            return;
-        }
-        // 英数字の間に打った . / - はドメイン名や略語の区切り。入力直後は後続文字が分からないため、
-        // 次の英数字が来た時点で句点・長音として読んだ記号を半角に戻す (tetr.io、J-core)。
-        if (char.IsAsciiLetterOrDigit(c) && _units.Count >= 2 && (_units[^1].Raw is "." or "-") &&
-            _units[^2].Raw.Length > 0 && char.IsAsciiLetterOrDigit(_units[^2].Raw[^1]))
-        {
-            var preceding = new StringBuilder();
-            for (var i = _units.Count - 2; i >= 0 && _units[i].Raw.Length > 0 && _units[i].Raw.All(char.IsAsciiLetterOrDigit); i--) preceding.Insert(0, _units[i].Raw);
-            var word = preceding.ToString();
-            var lower = word.ToLowerInvariant();
-            var acronym = word.Any(char.IsAsciiLetterUpper) && word.All(c => char.IsAsciiLetterUpper(c) || char.IsAsciiDigit(c));
-            var knownUnambiguous = word.Length >= 3 && _detector.IsKnownEnglishWord(word) && !_detector.Romaji.AnalyzeFragment(lower).IsValid;
-            var properNoun = _detector.ProperNouns.Contains(lower) && (_units[^1].Raw != "-" || word.Any(char.IsAsciiLetterUpper) || !_detector.Romaji.AnalyzeFragment(lower).IsValid);
-            var loneConsonant = word.Length == 1 && char.IsAsciiLetterLower(word[0]) && word[0] is not ('a' or 'i' or 'u' or 'e' or 'o');
-            if (acronym || knownUnambiguous || properNoun || _units[^1].Raw == "-" && loneConsonant)
-                _units[^1] = _units[^1] with { Kana = _units[^1].Raw };
-        }
+        CompositionText.Normalize(state, env, final: true);
+        state.Units.Add(new CompositionUnit(kana, raw.ToString()));
+        // 残した音は、後ろに打った英字と合わせて読み直さない (残した w の後ろの w を っ にしない)
+        state.KeptUnits = state.Units.Count;
+    }
+
+    internal static void ReadLetter(TextReading state, TextEnv env, char c)
+    {
+        if (c == '/' && ReadEllipsis(state)) return;
+        if (char.IsAsciiLetter(c)) ReadAsciiLetter(state, env, c);
+        else ReadSymbolOrDigit(state, env, c);
+    }
+
+    /// <summary>/ を続けて打った三点リーダー (…) なら、単位に足して true。</summary>
+    private static bool ReadEllipsis(TextReading state)
+    {
         // … になった / の続きの / は、同じ … に足す (4〜6 個で ……、7〜9 個で ………: 3 個ごとに … を 1 つ増やす。issue #495)
-        if (c == '/' && _pending.Length == 0 && _units.Count >= 1 && _units[^1] is { Kana: [.., '…'] } ellipsis && ellipsis.Raw.Length >= 3 && ellipsis.Raw.All(x => x == '/') &&
+        if (state.Pending.Length == 0 && state.Units.Count >= 1 && state.Units[^1] is { Kana: [.., '…'] } ellipsis && ellipsis.Raw.Length >= 3 && ellipsis.Raw.All(x => x == '/') &&
             ellipsis.Kana.All(x => x == '…'))
         {
             var raw = ellipsis.Raw + "/";
-            _units[^1] = new CompositionUnit(new string('…', (raw.Length + 2) / 3), raw);
-            return;
+            state.Units[^1] = new CompositionUnit(new string('…', (raw.Length + 2) / 3), raw);
+            return true;
         }
         // / を 3 つ続けて打ったら … (三点リーダー)。URL (file:///) の : の後ろは除く。
-        if (c == '/' && _pending.Length == 0 && _units.Count >= 2 && _units[^1].Raw == "/" && _units[^2].Raw == "/" &&
-            !(_units.Count >= 3 && _units[^3].Raw == ":"))
+        if (state.Pending.Length != 0 || state.Units.Count < 2 || state.Units[^1].Raw != "/" || state.Units[^2].Raw != "/" ||
+            state.Units.Count >= 3 && state.Units[^3].Raw == ":") return false;
+        state.Units.RemoveRange(state.Units.Count - 2, 2);
+        state.Units.Add(new CompositionUnit("…", "///"));
+        return true;
+    }
+
+    private static void ReadAsciiLetter(TextReading state, TextEnv env, char c)
+    {
+        // 大文字に続けて打った大文字 (TS, IME の S, M) は略語の 1 文字。後ろのローマ字 (yu) とつなげて かな (しゅ) にしない。
+        var lastTyped = state.Pending.Length > 0 ? state.Pending[^1] : state.Units.Count > 0 && state.Units[^1].Raw.Length > 0 ? state.Units[^1].Raw[^1] : '\0';
+        if (char.IsAsciiLetterUpper(c) && char.IsAsciiLetterUpper(lastTyped))
         {
-            _units.RemoveRange(_units.Count - 2, 2);
-            _units.Add(new CompositionUnit("…", "///"));
+            CompositionText.Normalize(state, env, final: true);
+            state.Units.Add(new CompositionUnit(c.ToString(), c.ToString()));
             return;
         }
-        // 数字の後の , は、次も数字なら桁区切り (1,000) のまま、それ以外なら読点 (x64、arm64)。
-        if (!char.IsAsciiDigit(c) && _pending.Length == 0 && _units.Count >= 2 && _units[^1] is { Raw: ",", Kana: "," } &&
-            _units[^2].Raw is [var digit] && char.IsAsciiDigit(digit))
+        // 直前の「ローマ字として読めなかった英字」は、次の文字と合わせると読めることがある
+        // (test の t を消して u を打つ → s + u = す)。入力途中の子音に戻して読み直す。略語の大文字 (TS の S) は戻さない。
+        // 英単語との区切り (commit|suru の t|s) は、単位の途中でも区切りの側 (ReadingLattice.cs) で選ぶ。
+        var pulled = new StringBuilder();
+        while (state.Units.Count > Math.Max(state.SettledUnits, state.KeptUnits) && state.Units[^1] is { Raw.Length: 1 } last && last.Kana == last.Raw && char.IsAsciiLetter(last.Raw[0]) &&
+               !(char.IsAsciiLetterUpper(last.Raw[0]) && state.Units.Count >= 2 && state.Units[^2].Raw is { Length: > 0 } before && char.IsAsciiLetterUpper(before[^1])))
         {
-            _units[^1] = _units[^1] with { Kana = Comma.ToString() };
+            pulled.Insert(0, last.Raw);
+            state.Units.RemoveAt(state.Units.Count - 1);
         }
-        if (char.IsAsciiLetter(c))
+        state.Pending.Insert(0, pulled.ToString());
+        // zh / zj / zk / zl → ← ↓ ↑ →。z が 1 文字のときだけ (puzzle の zz の次の l は英単語)。
+        // 大文字の Z は英字 (Zjiku → Z軸。#2704)。
+        if (state.Pending.Length == 1 && state.Pending[0] == 'z' && env.Settings.ZSymbols && ZSymbol(c) is { } arrow)
         {
-            // 大文字に続けて打った大文字 (TS, IME の S, M) は略語の 1 文字。後ろのローマ字 (yu) とつなげて かな (しゅ) にしない。
-            var lastTyped = _pending.Length > 0 ? _pending[^1] : _units.Count > 0 && _units[^1].Raw.Length > 0 ? _units[^1].Raw[^1] : '\0';
-            if (char.IsAsciiLetterUpper(c) && char.IsAsciiLetterUpper(lastTyped))
-            {
-                Normalize(final: true);
-                _units.Add(new CompositionUnit(c.ToString(), c.ToString()));
-                return;
-            }
-            SplitEnglishFinalN(c);
-            // 直前の「ローマ字として読めなかった英字」は、次の文字と合わせると読めることがある
-            // (test の t を消して u を打つ → s + u = す)。入力途中の子音に戻して読み直す。略語の大文字 (TS の S) は戻さない。
-            var pulled = new StringBuilder();
-            while (_units.Count > 0 && _units[^1] is { Raw.Length: 1 } last && last.Kana == last.Raw && char.IsAsciiLetter(last.Raw[0]) &&
-                   !(char.IsAsciiLetterUpper(last.Raw[0]) && _units.Count >= 2 && _units[^2].Raw is { Length: > 0 } before && char.IsAsciiLetterUpper(before[^1])) &&
-                   // 英単語の最後の l / x (hotel の l) は、次の文字と合わせて小書き文字 (lya = ゃ) にしない。
-                   !(last.Raw is "l" or "x" or "L" or "X" && EndsWithEnglishWordFromUnit(_units.Count)) &&
-                   // 英単語の最後の t (commit の t) も、続けて打った s と合わせて ts (つ) にしない。
-                   !(last.Raw is "t" or "T" && _pending.Length > 0 && _pending[0] is 's' or 'S' && EndsWithEnglishWordFromUnit(_units.Count, tsuFollows: true)) &&
-                   // 英単語全体の最後の子音 (github の b) は、助詞 ya の拗音 (bya = びゃ) に飲み込まれないようにする (githubya → githubや)。
-                   // 接尾辞だけが英単語のとき (kaibuns の buns) は日本語の拗音 (しょ) を優先する。
-                   // ただし y の後に母音まで打って、英字の並び全体を拗音 (tyo = ちょ) まで読むと日本語の語 (suityoku の すいちょ) なら日本語を優先する。
-                   !(EndsWithWholeEnglishWord(_units.Count) && (c is 'y' or 'Y' || _pending.Length > 0 && _pending[0] is 'y' or 'Y') &&
-                     !ReadsAsJapaneseWithYoon(c)))
-            {
-                pulled.Insert(0, last.Raw);
-                _units.RemoveAt(_units.Count - 1);
-            }
-            _pending.Insert(0, pulled.ToString());
-            // 英単語 (hotel) の最後の l / x の次に打った文字は、l / x と合わせて小書き文字 (hotel + ya → ほてゃ) にしない。
-            if (_pending.Length == 1 && _pending[0] is 'l' or 'x' or 'L' or 'X' && EndsWithEnglishWordFromUnit(_units.Count, _pending.ToString()))
-            {
-                _units.Add(new CompositionUnit(_pending.ToString(), _pending.ToString()));
-                _pending.Clear();
-            }
-            // 英単語の最後の t の次に打った s は、t と合わせて ts (つ・つぃ) にしない
-            // (commit + suru・site → こっみつる・こっみつぃて ではなく commitする・commitして)。
-            // 読めない子音がいくつか残っていても同じ (reflect + sareta の ct + s → reflectされた。refェcつァれた になっていた: issue #77)。
-            if (_pending.Length >= 1 && _pending[^1] is 't' or 'T' && c is 's' or 'S' && _pending.ToString().All(char.IsAsciiLetter) &&
-                EndsWithEnglishWordFromUnit(_units.Count, _pending.ToString(), tsuFollows: true))
-            {
-                foreach (var letter in _pending.ToString()) _units.Add(new CompositionUnit(letter.ToString(), letter.ToString()));
-                _pending.Clear();
-            }
-            // 英単語全体の打ちかけ末尾の子音 (github の b) の次に y が来たら、拗音 (bya = びゃ) にせず子音を英字のまま確定する
-            // (githubya → githubや)。接尾辞だけ英単語の kaibuns + yo (かいぶんしょ) は分けない。
-            if (c is 'y' or 'Y' && _pending.Length > 0 && _pending.ToString().All(char.IsAsciiLetter) &&
-                EndsWithWholeEnglishWord(_units.Count, _pending.ToString()))
-            {
-                foreach (var letter in _pending.ToString()) _units.Add(new CompositionUnit(letter.ToString(), letter.ToString()));
-                _pending.Clear();
-            }
-            // つ にまとめた t + s (shut + s) の後ろが u 以外の母音なら つぁ・つぃ ではないので、英単語の t と s に分け直す (shutした)。
-            if (_pending.Length >= 2 && _pending[^2] is 't' or 'T' && _pending[^1] is 's' or 'S' && c is 'a' or 'i' or 'e' or 'o' or 'A' or 'I' or 'E' or 'O' &&
-                _pending.ToString().All(char.IsAsciiLetter) && EndsWithEnglishWordFromUnit(_units.Count, _pending.ToString()[..^1]))
-            {
-                foreach (var letter in _pending.ToString()[..^1]) _units.Add(new CompositionUnit(letter.ToString(), letter.ToString()));
-                _pending.Remove(0, _pending.Length - 1);
-            }
-            // zh / zj / zk / zl → ← ↓ ↑ →。z が 1 文字のときだけ (puzzle の zz の次の l は英単語)。
-            if (_pending.Length == 1 && char.ToLowerInvariant(_pending[0]) == 'z' && ZSymbol(c) is { } arrow)
-            {
-                var raw = _pending[0].ToString() + c;
-                _pending.Clear();
-                Normalize(final: true);
-                _units.Add(new CompositionUnit(arrow.ToString(), raw));
-                return;
-            }
-            _pending.Append(c);
-            SplitUnitAfterNumber(final: false);
-            Normalize(final: false);
-            RereadSmallTsuAfterEnglishL();
-            // Normalize laughter before calculating the live text. Candidate
-            // expansion used to repair ww only after rendering an initial っw.
-            KeepLaughter();
+            var raw = state.Pending[0].ToString() + c;
+            state.Pending.Clear();
+            CompositionText.Normalize(state, env, final: true);
+            state.Units.Add(new CompositionUnit(arrow.ToString(), raw));
             return;
         }
-        if (_pending.Length > 0 && char.ToLowerInvariant(_pending[^1]) == 'z' && ZSymbol(c) is { } z)
+        state.Pending.Append(c);
+        CompositionText.SplitUnitAfterNumber(state, env, final: false);
+        CompositionText.Normalize(state, env, final: false);
+    }
+
+    private static void ReadSymbolOrDigit(TextReading state, TextEnv env, char c)
+    {
+        if (state.Pending.Length > 0 && state.Pending[^1] == 'z' && env.Settings.ZSymbols && ZSymbol(c) is { } z)
         {
-            var raw = _pending[^1].ToString() + c;
-            _pending.Length--;
-            Normalize(final: true);
-            _units.Add(new CompositionUnit(z.ToString(), raw));
+            var raw = state.Pending[^1].ToString() + c;
+            state.Pending.Length--;
+            CompositionText.Normalize(state, env, final: true);
+            state.Units.Add(new CompositionUnit(z.ToString(), raw));
             return;
         }
         // 記号・数字の前で、途中の n は ん に、読めない子音は英字のまま確定させる。
-        Normalize(final: true);
-        // 数字の前では打ち間違いを直さない (rta2026・ps5・win11 の英字は略語)。数字の後ろの単位を英字のままにするのは FixTypos の中
-        if (!char.IsAsciiDigit(c)) FixTypos();
-        // 数字の後の . と , は小数点・桁区切り (GPL3.0、1,000)。句点・読点にしない。
-        if (c is ',' or '.' && _units.Count > 0 && _units[^1].Raw is [var previous] && char.IsAsciiDigit(previous))
+        CompositionText.Normalize(state, env, final: true);
+        // 文章の入力欄で打ち始めに打った / は ・ (Microsoft IME と同じ)。Space で / にできる。
+        if (c == '/' && state.Units.Count == 0 && state.SlashAtStart)
         {
-            _units.Add(new CompositionUnit(c.ToString(), c.ToString()));
+            state.Units.Add(new CompositionUnit("・", "/"));
             return;
         }
-        // 、 や 。 を 3 つ続けたら ... にする (、、、 → ...)。
-        if (c is ',' or '.')
+        // 記号は打った半角のまま読みにし、日本語の中の形は表示・確定するときに決める (NotationRules.Show)。- は長音、, . は TypedMarks が句読点にする。
+        state.Units.Add(new CompositionUnit(c == '-' ? "ー" : c.ToString(), c.ToString()));
+    }
+
+    /// <summary>打ち始めの / だけを ・ にして入れているか。</summary>
+    public static bool IsSlashAtStart(TextReading state) => state.Pending.Length == 0 && state.Units is [{ Kana: "・", Raw: "/" }];
+
+    /// <summary>1 音 (または 1 文字) 消す。入力途中の子音があればそれを 1 文字消す。残った打ったものは読み直す。</summary>
+    public static CompositionTextState RemoveLast(CompositionTextState state, TextEnv env) => state.Caret is null
+        ? CompositionText.RemoveLast(state, env, materialized: false)
+        : CompositionText.WithBeforeCaret(state, CompositionText.RemoveLast(CompositionText.BeforeCaret(state), env, materialized: false));
+
+    /// <param name="materialized">確定・変換に進んだ範囲が <see cref="Materialized"/> の形 (範囲の単位と打った要素の位置が揃う)。</param>
+    private static CompositionTextState RemoveLast(CompositionTextState state, TextEnv env, bool materialized)
+    {
+        var typed = CompositionText.Typed(state, env);
+        var count = CompositionText.RemovedKeys(typed, env, out var kept);
+        // 確定・変換に進んだ範囲の中まで消すなら、範囲の読んだ単位を打った要素にしてから消す (範囲を縮める)
+        if (!materialized && state.Settled is { } settled && (count > state.Keys.Count - settled.Count || kept < typed.SettledUnits))
+            return CompositionText.RemoveLast(CompositionText.Materialized(state, settled, env, rereadLast: kept is null), env, materialized: true);
+        var keys = state.Keys.RemoveRange(state.Keys.Count - count, count);
+        if (keys.IsEmpty) return state with { Keys = keys, Settled = null, Mode = DisplayMode.Auto, Case = LetterCase.AsTyped, SuggestionAccepted = false };
+        var shortened = state.Settled is { } range && range.Count > keys.Count ? range with { Count = keys.Count } : state.Settled;
+        // 範囲が入力途中の子音で終わっていれば (-nihon の Tab の n)、範囲の後ろの単位はその子音の打った要素から始まる (続けて打った , と読んだ ん)
+        var settledEnd = state.Settled is { } settledRange ? settledRange.Count - CompositionText.SettledReading(state, settledRange, env, CompositionText.ReadingKeyOf(env)).Pending.Length : 0;
+        return CompositionText.KeepUnits(state with { Keys = keys, Settled = shortened }, env, typed.Units.Take(kept ?? 0).ToList(), typed.SettledUnits, settledEnd);
+    }
+
+    /// <summary>
+    /// 確定・変換に進んだ範囲 settled を、その範囲を読んだ単位どおりの打った要素 (<see cref="TypedKey.Kept"/>・<see cref="TypedKey.KeptRaw"/>) にした値。
+    /// 範囲の単位 (笑いの w・数字の後ろの単位) は、範囲を決めずに読み直すと変わるので、範囲の中を消す前にこの形にする。
+    /// rereadLast なら、最後の単位は打った英字のまま入力途中の子音と一緒に読み直す (入力途中の子音を消すと、後ろのキーを見て決めた ww の っ も決め直す)。
+    /// </summary>
+    private static CompositionTextState Materialized(CompositionTextState state, Settlement settled, TextEnv env, bool rereadLast)
+    {
+        var reading = CompositionText.SettledReading(state, settled, env, CompositionText.ReadingKeyOf(env));
+        var frozen = rereadLast && reading.Units.Count > 0 && reading.Units[^1].Raw.All(char.IsAsciiLetter) ? reading.Units.Count - 1 : reading.Units.Count;
+        var units = CompositionText.UnitKeys(reading.Units.Take(frozen));
+        var reread = string.Concat(reading.Units.Skip(frozen).Select(u => u.Raw)) + CompositionText.Pending(reading);
+        var prefix = units.Concat(reread.Select(c => (TypedKey)new TypedKey.Letter(c))).ToImmutableList();
+        return state with { Keys = prefix.AddRange(state.Keys.Skip(settled.Count)), Settled = new Settlement(prefix.Count, settled.Mode, null) };
+    }
+
+    /// <summary>
+    /// 消した後に残した単位 kept を、見えていたときの音のまま残す。読み直して変わる 1 文字のかなの単位 (後ろのキーを見て決めた っ・ん) を <see cref="TypedKey.Kept"/> にする。
+    /// 英字のままの単位 (abc の b) は、読み直して入力途中の子音になっても同じ文字に見えるので残さない。
+    /// </summary>
+    /// <param name="settledEnd">確定・変換に進んだ範囲の後ろの単位が始まる、打った要素の位置。</param>
+    private static CompositionTextState KeepUnits(CompositionTextState state, TextEnv env, List<CompositionUnit> kept, int settledUnits, int settledEnd)
+    {
+        for (var i = settledUnits; i < kept.Count;)
         {
-            var run = 0;
-            while (run < _units.Count && _units[^(run + 1)].Raw is "," or ".") run++;
-            if (run >= 2)
+            var units = CompositionText.Typed(state, env).Units;
+            if (i < units.Count && units[i] == kept[i])
             {
-                for (var k = _units.Count - run; k < _units.Count; k++) _units[k] = _units[k] with { Kana = "." };
-                _units.Add(new CompositionUnit(".", c.ToString()));
-                return;
+                i++;
+                continue;
             }
+            // 確定・変換に進んだ範囲の後ろの単位は、打った要素と位置が揃う
+            var offset = settledEnd + kept.Skip(settledUnits).Take(i - settledUnits).Sum(u => u.Raw.Length);
+            if (kept[i].Raw.Length != 1 || kept[i].Kana == kept[i].Raw || state.Keys[offset] is TypedKey.Kept)
+            {
+                i++;
+                continue;
+            }
+            state = state with { Keys = state.Keys.SetItem(offset, new TypedKey.Kept(kept[i].Raw[0], kept[i].Kana)) };
         }
-        // / キーで中黒 (設定): かなのすぐ後ろの / は ・ (いろん/ますく → いろん・ますく)。英字・数字の後ろ (and/or、3/4、URL)
-        // と入力の始め (/help) は / のまま (issue #122)。英語の区間に入ったときは、打ったままの / を見せる。
-        if (c == '/' && SlashAsMiddleDot() && _units.Count > 0 && _units[^1].Kana is [.., var kana] && kana is >= 'ぁ' and <= 'ヺ' or 'ー')
-        {
-            _units.Add(new CompositionUnit("・", "/"));
-            return;
-        }
-        // 設定「/ を全角のスラッシュ／にする」: 中黒と同じく、かなのすぐ後ろだけ (issue #502)
-        if (c == '/' && FullWidthSlash && _units.Count > 0 && _units[^1].Kana is [.., var kanaBefore] && kanaBefore is >= 'ぁ' and <= 'ヺ' or 'ー')
-        {
-            _units.Add(new CompositionUnit("／", "/"));
-            return;
-        }
-        _units.Add(new CompositionUnit(Symbol(c).ToString(), c.ToString()));
+        return state;
     }
 
-    /// <summary>かなのすぐ後ろの / を中黒 (・) にするか (設定)。</summary>
-    public Func<bool> SlashAsMiddleDot { get; set; } = () => false;
-
-    /// <summary>
-    /// 英単語の最後の n と、続けて打った n + 母音 (の・な …) が「nn → ん」とまとまってしまうのを防ぐ
-    /// (python + no → pythonno → python + ん + お ではなく python + の)。
-    /// 直前の単位が nn でできた ん で、その前の英字と 1 つ目の n で知っている英単語になり、今打ったのが母音か y なら、
-    /// ん を 1 つ目の n だけにして、2 つ目の n を今打った文字とつなげる。
-    /// </summary>
-    private void SplitEnglishFinalN(char c)
+    /// <summary>BackSpace で消す、打ったものの要素の数 (打った文字の数)。kept は、消した後に残す単位の数。null なら残った打ったものを読み直す (入力途中の子音・保護範囲の 1 文字を消す)。</summary>
+    private static int RemovedKeys(TextReading state, TextEnv env, out int? kept)
     {
-        if (_pending.Length > 0 || _units.Count < 2 || char.ToLowerInvariant(c) is not ('a' or 'i' or 'u' or 'e' or 'o' or 'y')) return;
-        if (_units[^1] is not { Kana: "ん" } last || !last.Raw.Equals("nn", StringComparison.OrdinalIgnoreCase)) return;
-        // 直前の英字の並び (英字だけの単位) の後ろの部分 + n が英単語か (きょうは + python の python)。
-        var letters = new StringBuilder();
-        for (var i = _units.Count - 2; i >= 0 && _units[i].Raw.All(char.IsAsciiLetter); i--) letters.Insert(0, _units[i].Raw);
-        var run = letters.ToString() + last.Raw[0];
-        for (var start = 0; start <= run.Length - 3; start++)
-        {
-            if (!_detector.IsKnownEnglishWord(run[start..])) continue;
-            // ローマ字として最後まで読める語 (gomen の omen = おめ + n) は、日本語を打っている (ごめんよ)。
-            // 分けるのは、ローマ字として読めない英単語 (python、kotlin、json) だけ。
-            if (_detector.Romaji.AnalyzeFragment(run[start..].ToLowerInvariant()) is { IsValid: true } && !CompositionDetector.IsReadableEnglishWord(run[start..].ToLowerInvariant())) continue;
-            _units[^1] = new CompositionUnit("ん", last.Raw[..1]);
-            _pending.Append(last.Raw[1]);
-            return;
-        }
-    }
-
-    /// <summary>
-    /// 英単語の最後の l + tu / tsu を、英単語 + つ ではなく、英単語 + 小書きの っ で読み直す (moral|ltu|te = もらって)。
-    /// 英単語の最後の l は、次の文字を打った時点で英字として固定される (moral|tu = moralつ) ので、ここで読み直す。
-    /// 後ろの tute が日本語として不自然で、英単語 + つ の方が自然なとき (mail|tukau = つかう) は、今までどおり英単語 + つ に戻す。
-    /// 大文字を含むとき (Moraltute) と「っっ」になるとき (sukilltute) は読み直さない。
-    /// </summary>
-    private void RereadSmallTsuAfterEnglishL()
-    {
-        var common = _detector.IsCommonJapanese;
-        if (common is null) return;
-        var start = _units.Count;
-        while (start > 0 && _units[start - 1].Raw is { Length: > 0 } raw && raw.All(char.IsAsciiLetter)) start--;
-        // 末尾に近い方から、英字として固定された l (次が tu/tsu) か、ltu/ltsu を っ として読んだ単位を探す
-        var li = -1;
-        for (var i = _units.Count - 1; i >= start && li < 0; i--)
-        {
-            var fixedL = _units[i] is { Raw: "l", Kana: "l" } && i + 1 < _units.Count && _units[i + 1] is { Raw: "tu" or "tsu", Kana: "つ" };
-            if (fixedL || _units[i] is { Raw: "ltu" or "ltsu", Kana: "っ" }) li = i;
-        }
-        if (li < 0) return;
-        // l が重なる (hote|l + l|tu = hotelっ: issue #218)。前の l で英単語 (hotel・total) が終わっているなら、
-        // 後ろの l は英単語 (te|ll = tell) の続きではなく、わざわざ打った ltu (っ)。後ろの読みに関わらず っ にする。
-        if (li > start && _units[li - 1] is { Raw: "l", Kana: "l" } && EndsWithEnglishWordFromUnit(li))
-        {
-            var typed = _units[li].Raw + string.Concat(_units.Skip(li + 1).Select(u => u.Raw));
-            if (_units[li].Kana != "l" || typed.Any(char.IsAsciiLetterUpper) || _detector.Romaji.AnalyzeFragment(typed).Kana.Contains("っっ")) return;
-            var next = _units[li + 1];
-            _units.RemoveRange(li, 2);
-            _units.Insert(li, new CompositionUnit("っ", "l" + next.Raw));
-            return;
-        }
-        // 英単語の始まり: li - 1 から前へ、stem + l が 4 文字以上の知っている英単語になる位置
-        var w = -1;
-        var stem = "";
-        for (var i = li - 1; i >= start && w < 0; i--)
-        {
-            stem = _units[i].Raw + stem;
-            if (stem.Length + 1 >= 4 && (stem + "l") is var word && word.All(char.IsAsciiLetterLower) && _detector.IsKnownEnglishWord(word)) w = i;
-        }
-        if (w < 0) return;
-        var isFixedL = _units[li].Kana == "l";
-        var restAfterL = _units[li].Raw[1..] + string.Concat(_units.Skip(li + 1).Select(u => u.Raw));
-        var whole = stem + "l" + restAfterL;
-        if (whole.Any(char.IsAsciiLetterUpper)) return;
-        var useTsu = common(whole) && !common(restAfterL) && !_detector.Romaji.AnalyzeFragment(whole).Kana.Contains("っっ");
-        if (isFixedL && useTsu)
-        {
-            var tsu = _units[li + 1];
-            _units.RemoveRange(li, 2);
-            _units.Insert(li, new CompositionUnit("っ", "l" + tsu.Raw));
-        }
-        else if (!isFixedL && !useTsu)
-        {
-            var raw = _units[li].Raw;
-            _units[li] = new CompositionUnit("l", "l");
-            _units.Insert(li + 1, new CompositionUnit("つ", raw[1..]));
-        }
-    }
-
-    /// <summary>units の count 個目より前で、英字だけの単位が続く部分 (前の英字)。</summary>
-    private string LettersBefore(int count)
-    {
-        var letters = new StringBuilder();
-        for (var i = count - 1; i >= 0 && _units[i].Raw.Length > 0 && _units[i].Raw.All(char.IsAsciiLetter); i--) letters.Insert(0, _units[i].Raw);
-        return letters.ToString();
-    }
-
-    /// <summary>英字の並びの最後が、4 文字以上の知っている英単語で終わっているか (… hotel)。</summary>
-    private bool EndsWithEnglishWord(string letters)
-    {
-        for (var start = 0; start <= letters.Length - 4; start++)
-        {
-            if (_detector.IsKnownEnglishWord(letters[start..])) return true;
-        }
-        return false;
-    }
-
-    /// <summary>
-    /// 最後の count 個の単位 (の英字の並び) + extra が、4 文字以上の知っている英単語で終わっているか (ほ|て|l = hotel)。
-    /// 英単語は単位の区切りから始まるものだけを見る。音の途中から始まる語 (から|な|l の anal、だ|め|x の amex) は、
-    /// ローマ字で打っている日本語 (からなぁ・だめぇ) の一部なので英単語とみなさない。
-    /// </summary>
-    /// <summary>単位 i が、前の かな (o・u の段) を伸ばす う (そう・きょう・ほんとう・くう の u) か。</summary>
-    private bool IsLongVowelU(int i) =>
-        i > 0 && _units[i] is { Raw: "u", Kana: "う" } && _units[i - 1] is { Kana: [.., var kana], Raw: [.., var vowel] } &&
-        kana is >= 'ぁ' and <= 'ゖ' && vowel is 'o' or 'u';
-
-    /// <summary>
-    /// 単位 start から最後の t までを、t + s の つ まで含めて読むと日本語の語かその頭になるか
-    /// (shitsumon の しつ、teishutsu の しゅつ)。前の かな から読んでもよい (ochitsuku の おちつ)。
-    /// </summary>
-    private bool ReadsAsJapaneseWithTsu(int start, int count, string extra)
-    {
-        var last = count;
-        if (extra.Length == 0 && count > start && _units[count - 1].Raw is "t" or "T") last = count - 1;
-        else if (extra is not ("t" or "T")) return false;
-        var kana = "";
-        for (var i = last - 1; i >= 0; i--)
-        {
-            if (!_units[i].Kana.All(KanaChars.IsHiraganaOrLongMark) || _units[i].Raw.Length == 0 || !_units[i].Raw.All(char.IsAsciiLetter)) return false;
-            kana = _units[i].Kana + kana;
-            if (i <= start && kana.Length + 1 >= (i == start ? 2 : 3) && _detector.IsJapaneseWordOrPrefix(kana + "つ")) return true;
-        }
-        return false;
-    }
-
-    /// <summary>
-    /// 末尾の英字のまま残した子音 (suit の t) + 打ちかけの y + 今打った母音 c を拗音 (tyo = ちょ) と読み、
-    /// 前の英字の並び全体 (すい) と合わせると 3 文字以上の日本語の語・よく使う語の読みかその頭になるか (suityoku の すいちょ = すいちょく の頭)。
-    /// 並びの途中に かな にならない単位 (github の t) があれば読まない (githubya は githubや のまま)。
-    /// </summary>
-    private bool ReadsAsJapaneseWithYoon(char c)
-    {
-        if (c is not ('a' or 'i' or 'u' or 'e' or 'o') || _pending.ToString() is not ("y" or "Y")) return false;
-        var consonants = "";
-        var i = _units.Count - 1;
-        for (; i >= 0 && _units[i] is { Raw.Length: 1 } unit && unit.Kana == unit.Raw && char.IsAsciiLetter(unit.Raw[0]); i--) consonants = unit.Raw + consonants;
-        if (consonants.Length == 0) return false;
-        var yoon = _detector.Romaji.Analyze((consonants + "y" + c).ToLowerInvariant());
-        if (!yoon.IsValid || !yoon.Kana.All(KanaChars.IsHiraganaOrLongMark)) return false;
-        var kana = yoon.Kana;
-        for (; i >= 0 && _units[i].Raw.Length > 0 && _units[i].Raw.All(char.IsAsciiLetter); i--)
-        {
-            if (!_units[i].Kana.All(KanaChars.IsHiraganaOrLongMark)) return false;
-            kana = _units[i].Kana + kana;
-        }
-        return kana.Length >= 3 && (_detector.IsJapaneseWordOrPrefix(kana) || CompositionDetector.IsJapaneseReadingOrPrefix(kana));
-    }
-
-    private bool EndsWithEnglishWordFromUnit(int count, string extra = "", bool tsuFollows = false)
-    {
-        var letters = extra;
-        for (var i = count - 1; i >= 0 && _units[i].Raw.Length > 0 && _units[i].Raw.All(char.IsAsciiLetter); i--)
-        {
-            letters = _units[i].Raw + letters;
-            // 大文字の略語の途中 (AI の I) から始まる語 (Init) は見ない (AInitsuite の t と s を つ にまとめるように: issue #129)
-            if (i > 0 && char.IsAsciiLetterUpper(_units[i].Raw[0]) && _units[i - 1].Raw is [.., var before] && char.IsAsciiLetterUpper(before)) continue;
-            // 伸ばす音の う (そう・きょう・ほんとう の u) から始まる語 (unit) は見ない (sounitsuite の t と s を つ にまとめるように)
-            if (IsLongVowelU(i)) continue;
-            // 続けて打った s と合わせた つ まで読むと日本語の語 (shitsumon の shit) なら、英単語として見ない
-            if (tsuFollows && ReadsAsJapaneseWithTsu(i, count, extra)) continue;
-            if (letters.Length >= 4 && _detector.IsKnownEnglishWord(letters)) return true;
-        }
-        return false;
-    }
-
-    /// <summary>
-    /// 末尾の英字の並び全体が、同梱辞書の英単語か (接尾辞だけの一致・スペルチェッカーは含めない)。
-    /// github + ya は分けるが、kaibuns + yo (かいぶんしょ。buns だけ英単語 / Windows のスペルが kaibuns と言う) は分けない。
-    /// </summary>
-    private bool EndsWithWholeEnglishWord(int count, string extra = "")
-    {
-        var letters = extra;
-        for (var i = count - 1; i >= 0 && _units[i].Raw.Length > 0 && _units[i].Raw.All(char.IsAsciiLetter); i--)
-            letters = _units[i].Raw + letters;
-        return letters.Length >= 4 && _detector.IsListedEnglishWord(letters.ToLowerInvariant());
-    }
-
-    /// <summary>
-    /// 最後の単位からさかのぼった英字 + extra が、同梱の辞書の略語・語 (vrc・vc・jc) で、ローマ字としては読めないものか。
-    /// 語は単位の区切りから始まるものだけを見る。
-    /// </summary>
-    private bool EndsWithListedAbbreviation(string extra)
-    {
-        // 大文字の略語の後ろの小文字 (ED + cyau = ちゃう) は、略語の続きではない
-        if (_units.Count > 0 && _units[^1].Raw is [.., var last] && char.IsAsciiLetterUpper(last) && extra.Any(char.IsAsciiLetterLower)) return false;
-        var letters = extra;
-        for (var i = _units.Count - 1; i >= 0 && _units[i].Raw.Length > 0 && _units[i].Raw.All(char.IsAsciiLetter); i--)
-        {
-            letters = _units[i].Raw + letters;
-            var lower = letters.ToLowerInvariant();
-            if (_detector.IsListedEnglishWord(lower) && !_detector.Romaji.Analyze(lower).IsValid) return true;
-        }
-        return false;
-    }
-
-    /// <summary>1 音 (または 1 文字) 消す。入力途中の子音があればそれを 1 文字消す。</summary>
-    public void RemoveLast(bool kanaCharacter = false)
-    {
+        kept = null;
         // 保護範囲 (メンション・URL・パス) の中は、1 音 (く・ら…) ではなく打った原文の 1 文字ずつ消す。
-        if (!KanaInput && (HasProtectedTail || _pending.Length == 0 && _units.Count > 0 &&
-            ProtectedSpans().Any(span => span.End > Raw.Length - _units[^1].Raw.Length)))
-        {
-            var raw = Raw;
-            if (raw.Length > 0)
-            {
-                var truncated = raw[..^1];
-                _units.Clear();
-                _pending.Clear();
-                foreach (var c in truncated) Append(c);
-                if (IsEmpty)
-                {
-                    Mode = DisplayMode.Auto;
-                    LevelOverride = null;
-                }
-                return;
-            }
-        }
-        if (_pending.Length > 0 && KanaInput) _pending.Length--;
-        else if (_pending.Length > 0)
-        {
-            // 打ちかけの子音を 1 文字消し、残った原文を打ち直す。後ろのキーを見て決めた単位 (ff の っ、nk の ん) は、
-            // そのキーを消したら決め直す (ff + BackSpace + uronto が っうろんと、nk + BackSpace + a が んあ になっていた: issue #1636)。
-            var truncated = Raw[..^1];
-            _units.Clear();
-            _pending.Clear();
-            foreach (var c in truncated) Append(c);
-        }
-        else if (_units.Count > 0)
-        {
-            var englishTail = Mode is DisplayMode.HalfWidthAlphanumeric or DisplayMode.FullWidthAlphanumeric ||
-                              (Mode == DisplayMode.Auto && Segments() is { Count: > 0 } segments && segments[^1].IsEnglish);
-            var last = _units[^1];
-            if (kanaCharacter && !englishTail && last.Kana.Length > 1 && last.Kana.All(KanaChars.IsHiraganaOrLongMark))
-            {
-                // The physical spelling remains in the GODAN operation sequence. After
-                // splitting a syllable, its editable representation is the remaining kana.
-                var remaining = last.Kana[..^1];
-                _units[^1] = new CompositionUnit(remaining, remaining);
-                return;
-            }
-            _units.RemoveAt(_units.Count - 1);
-            // 英字として見せている部分は 1 文字ずつ消す (google の "le" のように 1 音にまとまった単位を丸ごと消さない)。
-            if (englishTail && last.Raw.Length > 1 && !KanaInput)
-            {
-                _pending.Append(last.Raw[..^1]);
-                Normalize(final: false);
-            }
-        }
-        if (IsEmpty)
-        {
-            Mode = DisplayMode.Auto;
-            Case = LetterCase.AsTyped;
-            LevelOverride = null;
-        }
+        if (!state.KanaInput && (CompositionText.HasProtectedTail(state) || state.Pending.Length == 0 && state.Units.Count > 0 &&
+            CompositionText.ProtectedSpans(state).Any(span => span.End > CompositionText.Raw(state).Length - state.Units[^1].Raw.Length)))
+            return 1;
+        // 打ちかけの子音を 1 文字消す。後ろのキーを見て決めた単位 (ff の っ、nk の ん) は、残った原文を読み直すので決め直す
+        // (ff + BackSpace + uronto が っうろんと、nk + BackSpace + a が んあ になっていた: issue #1636)
+        if (state.Pending.Length > 0) return 1;
+        if (state.Units.Count == 0) return 0;
+        // 見えている最後の 1 音 (英字なら 1 文字) の分。単位 (nn|o・sha) とラティスの区切り (python|no・medals|ha) は揃うとは限らない。
+        var length = state.KanaInput ? state.Units[^1].Raw.Length : CompositionText.TailLength(state, env);
+        // 消す音を含む単位より前の単位は残す (子音の後ろまで打った っ: matcha + BackSpace は まっ)
+        var left = state.Units.Count;
+        for (var removed = 0; left > 0 && removed < length; left--) removed += state.Units[left - 1].Raw.Length;
+        kept = left;
+        return length;
     }
 
-    public void Clear()
+    /// <summary>Backspace で消す原文の長さ (英字なら 1 文字、日本語の区間なら区間を読み直した最後の 1 音)。</summary>
+    private static int TailLength(TextReading state, TextEnv env)
     {
-        _units.Clear();
-        _pending.Clear();
-        _protectedCache = null;
-        _protectedCacheRaw = null;
-        Mode = DisplayMode.Auto;
-        Case = LetterCase.AsTyped;
-        LevelOverride = null;
+        if (state.Mode is DisplayMode.HalfWidthAlphanumeric or DisplayMode.FullWidthAlphanumeric) return 1;
+        var segment = state.Mode == DisplayMode.Auto && CompositionText.Segments(state, env) is { Count: > 0 } segments ? segments[^1] : default;
+        if (segment.IsEnglish) return 1;
+        var fragment = CompositionText.Fragment(segment.Raw ?? "", env);
+        return CompositionText.Pending(fragment).Length == 0 && CompositionText.Units(fragment).Count > 0 ? CompositionText.Units(fragment)[^1].Raw.Length : state.Units[^1].Raw.Length;
     }
 
     /// <summary>
@@ -613,13 +575,51 @@ public sealed class CompositionText
     /// 数字の後ろに打った英字 (と打ちかけ) が単位で始まるなら、その単位を英字のままの単位 (1 文字ずつ) にする。
     /// 単位の後ろにまだ文字が続くとき (10mm + で) か、確定するとき (final) だけ。より長い単位の打ちかけ (mm + o → mmol) なら待つ。
     /// </summary>
-    private void SplitUnitAfterNumber(bool final)
+    private static void SplitUnitAfterNumber(TextReading state, TextEnv env, bool final)
     {
         // 最後の数字の位置 (その後ろが英字だけのとき)
-        var digit = _units.Count - 1;
-        while (digit >= 0 && IsLetters(_units[digit].Raw)) digit--;
-        if (digit < 0 || _units[digit].Raw is not [var d] || !char.IsAsciiDigit(d)) return;
-        var run = string.Concat(_units.Skip(digit + 1).Select(u => u.Raw)) + _pending;
+        var digit = state.Units.Count - 1;
+        while (digit >= 0 && IsLetters(state.Units[digit])) digit--;
+        // 確定・変換に進んだ範囲の単位は変えない
+        if (digit < 0 || digit + 1 < state.SettledUnits || state.Units[digit].Raw is not [var d] || !char.IsAsciiDigit(d)) return;
+        var run = string.Concat(state.Units.Skip(digit + 1).Select(u => u.Raw)) + state.Pending;
+        var lower = run.ToLowerInvariant();
+        // 確定のとき、数字の後ろに母音 1 文字だけ (GPT-4o の 4o) は型番。4お にしない (issue #1417)。
+        // 単位 (5min) と同じく、確定するときに決める (打っている間は 4お。続けて打つ 4oku は 4億)。
+        // i だけ除くのは、数字の直後の い 1 文字が 位 (1位・2位) として日本語でよく打たれるから。
+        // a・u・e・o は、数字の直後で 1 文字だけで終わる日本語の語にならない (を は wo、へ は he と打つ。円 en・億 oku などは
+        // 2 文字以上続くので、この決まりに当たらない)
+        var digitsStart = digit;
+        while (digitsStart > 0 && state.Units[digitsStart - 1].Raw is [var earlier] && char.IsAsciiDigit(earlier)) digitsStart--;
+        // 数字のすぐ前がかなとして読んだ英字 (kono|4o の no) なら、日本語の後ろの数字なので、ここでは決めない (前のかなを英字に戻さない)。
+        // 数字の前の英字が 1 文字だけ (m3e) なら、英字 1 文字 + 数字 + 英字 1 文字の略語の形 (i18n・m3e) なので、ここでも決めない。
+        // かなにならなかった 2 文字以上の英字 (gpt4o) は型番の名前なので対象にする
+        var (letters, afterKana) = LettersBefore(state, digitsStart);
+        if (final && lower is "a" or "u" or "e" or "o" && letters != 1 && !afterKana)
+        {
+            state.Units.RemoveRange(digit + 1, state.Units.Count - digit - 1);
+            state.Units.Add(new CompositionUnit(run, run));
+            state.Pending.Clear();
+            return;
+        }
+        SplitUnitWord(state, env, digit, run, final);
+    }
+
+    /// <summary>index より前に続く、英字の単位の英字の数と、その前がかなとして読んだ英字か (かなとして読んだ英字で止める)。</summary>
+    private static (int Letters, bool AfterKana) LettersBefore(TextReading state, int index)
+    {
+        var letters = 0;
+        for (var k = index - 1; k >= 0 && state.Units[k].Raw is { Length: > 0 } raw && raw.All(char.IsAsciiLetter); k--)
+        {
+            if (state.Units[k].Kana != raw) return (letters, true);
+            letters += raw.Length;
+        }
+        return (letters, false);
+    }
+
+    /// <summary>数字 (digit の単位) の後ろに打った英字 run が単位 (<see cref="UnitWords"/>) で始まるなら、その単位を英字のままの単位にする。</summary>
+    private static void SplitUnitWord(TextReading state, TextEnv env, int digit, string run, bool final)
+    {
         var lower = run.ToLowerInvariant();
         foreach (var unit in UnitWords)
         {
@@ -631,873 +631,84 @@ public sealed class CompositionText
             // 小文字の母音が続くなら、ローマ字の語の途中 (10mina → 10みな) かもしれないので単位にしない
             // ただし単位の最後の文字の前までがローマ字として読めない (51km|ijou の k) なら、母音とつなげても読めないので単位 (51km以上)
             if (lower.Length > unit.Length && lower[unit.Length] is 'a' or 'i' or 'u' or 'e' or 'o' &&
-                _detector.Romaji.Analyze(lower[..(unit.Length - 1)]) is { IsValid: true, Partial: "" }) return;
-            _units.RemoveRange(digit + 1, _units.Count - digit - 1);
-            foreach (var letter in run[..unit.Length]) _units.Add(new CompositionUnit(letter.ToString(), letter.ToString()));
-            _pending.Clear();
-            _pending.Append(run[unit.Length..]);
+                env.Detector.Romaji.Analyze(lower[..(unit.Length - 1)]) is { IsValid: true, Partial: "" }) return;
+            state.Units.RemoveRange(digit + 1, state.Units.Count - digit - 1);
+            foreach (var letter in run[..unit.Length]) state.Units.Add(new CompositionUnit(letter.ToString(), letter.ToString()));
+            state.Pending.Clear();
+            state.Pending.Append(run[unit.Length..]);
             return;
         }
     }
 
     /// <summary>Pending のうち、音として確定した部分を単位に移す。</summary>
-    private void Normalize(bool final)
+    private static void Normalize(TextReading state, TextEnv env, bool final)
     {
-        if (final) SplitUnitAfterNumber(final: true);
-        var romaji = _detector.Romaji;
-        while (_pending.Length > 0)
+        if (final) CompositionText.SplitUnitAfterNumber(state, env, final: true);
+        var romaji = env.Detector.Romaji;
+        while (state.Pending.Length > 0)
         {
-            var original = _pending.ToString();
+            var original = state.Pending.ToString();
             var analysis = romaji.AnalyzeFragment(original.ToLowerInvariant());
             var position = 0;
-            var tokens = analysis.Tokens;
-            for (var i = 0; i < tokens.Count; i++)
+            foreach (var token in analysis.Tokens)
             {
-                var length = tokens[i].Romaji.Length;
-                var raw = original.Substring(position, length);
-                // ん (n 1 つ) の後の っ + 子音 (meeting|ga の ngga = ん + っが) は、っ と が を別の単位にする。
-                // 日本語で ん の後に っ を打つことはまず無く、英単語の最後の g (meeting) が が とつながって、英単語の区切りが無くなっていた。
-                if (tokens[i].Kana is ['っ', _, ..] && raw.Length >= 2 && char.ToLowerInvariant(raw[0]) == char.ToLowerInvariant(raw[1]) &&
-                    _units.Count > 0 && _units[^1] is { Kana: "ん" } previous && previous.Raw.Length == 1)
-                {
-                    _units.Add(new CompositionUnit("っ", raw[..1]));
-                    _units.Add(new CompositionUnit(tokens[i].Kana[1..], raw[1..]));
-                }
-                // 英単語の最後の n + や行 (corn|yori の nyo = にょ) は、n を英単語に残して よ と分ける
-                // (n が にょ とつながって、英単語の区切りが無くなっていた。cornyori が 小r二より になっていた)。
-                else if (raw.Length >= 3 && raw[..2].Equals("ny", StringComparison.OrdinalIgnoreCase) &&
-                         LettersBefore(_units.Count) + raw[..1] is var word && EndsWithEnglishWord(word) && !romaji.Analyze(word.ToLowerInvariant()).IsValid &&
-                         romaji.AnalyzeFragment(raw[1..].ToLowerInvariant()) is { IsValid: true, Partial: "" } rest)
-                {
-                    _units.Add(new CompositionUnit("ん", raw[..1]));
-                    var offset = 1;
-                    foreach (var token in rest.Tokens)
-                    {
-                        _units.Add(new CompositionUnit(token.Kana, raw.Substring(offset, token.Romaji.Length)));
-                        offset += token.Romaji.Length;
-                    }
-                }
-                // ローマ字として読めない略語の最後の c + h / y (vrc|ya、vc|ha、jc|ha の cya・cha = ちゃ) は、c を略語に残して や・は と分ける
-                // (c が ちゃ とつながって、略語の区切りが無くなっていた。vrcyaranai が vrちゃらない になっていた)。
-                // 読める語 (mac|hi = まち) は日本語のことが多いので分けない。
-                else if (raw.Length >= 3 && char.ToLowerInvariant(raw[0]) == 'c' && char.ToLowerInvariant(raw[1]) is 'h' or 'y' &&
-                         EndsWithListedAbbreviation(raw[..1]) &&
-                         romaji.AnalyzeFragment(raw[1..].ToLowerInvariant()) is { IsValid: true, Partial: "" } after)
-                {
-                    _units.Add(new CompositionUnit(raw[..1], raw[..1]));
-                    var offset = 1;
-                    foreach (var token in after.Tokens)
-                    {
-                        _units.Add(new CompositionUnit(token.Kana, raw.Substring(offset, token.Romaji.Length)));
-                        offset += token.Romaji.Length;
-                    }
-                }
-                else _units.Add(new CompositionUnit(tokens[i].Kana, raw));
-                position += length;
+                state.Units.Add(new CompositionUnit(token.Kana, original.Substring(position, token.Romaji.Length)));
+                position += token.Romaji.Length;
             }
 
             if (analysis.IsValid)
             {
                 var rest = original[position..];
-                _pending.Clear();
+                state.Pending.Clear();
                 if (final && rest.Length > 0)
                 {
                     // 確定時: 残った n / nn は ん、それ以外の子音は英字のまま。
-                    if (rest.ToLowerInvariant() is "n" or "nn") _units.Add(new CompositionUnit("ん", rest));
-                    else foreach (var c in rest) _units.Add(new CompositionUnit(c.ToString(), c.ToString()));
+                    if (rest.ToLowerInvariant() is "n" or "nn") state.Units.Add(new CompositionUnit("ん", rest));
+                    else foreach (var c in rest) state.Units.Add(new CompositionUnit(c.ToString(), c.ToString()));
                 }
                 else
                 {
-                    _pending.Append(rest);
+                    state.Pending.Append(rest);
                 }
                 return;
             }
 
             // ローマ字として読めない文字 (google の l など) は英字 1 文字の単位にして、続きを読み直す。
-            _units.Add(new CompositionUnit(original[position].ToString(), original[position].ToString()));
-            _pending.Clear();
-            _pending.Append(original[(position + 1)..]);
+            state.Units.Add(new CompositionUnit(original[position].ToString(), original[position].ToString()));
+            state.Pending.Clear();
+            state.Pending.Append(original[(position + 1)..]);
         }
     }
 
-    /// <summary>数字だけ (と . , : - /) の入力か。数字は半角のまま、Space で確定して空白を入れる (英語と同じ扱い)。</summary>
-    public bool IsNumeric =>
-        !KanaInput && _pending.Length == 0 && _units.Count > 0 && _units.Any(u => u.Raw.Any(char.IsAsciiDigit)) &&
-        _units.All(u => u.Raw.All(c => char.IsAsciiDigit(c) || c is '.' or ',' or ':' or '-' or '/'));
+    /// <summary>数字だけ (と . , : - /) の入力か。数字は半角のまま、読点で終わらなければ Space で確定して空白を入れる (英語と同じ扱い)。</summary>
+    public static bool IsNumeric(TextReading state) =>
+        !state.KanaInput && state.Pending.Length == 0 && state.Units.Count > 0 && state.Units.Any(u => u.Raw.Any(char.IsAsciiDigit)) &&
+        state.Units.All(u => u.Raw.All(c => char.IsAsciiDigit(c) || c is '.' or ',' or ':' or '-' or '/'));
 
     /// <summary>今の表示が英字 (か数字) だけか (Space で「確定して空白」にするかどうか)。</summary>
-    public bool IsAlphanumeric => IsAlphanumericAt(final: false);
+    public static bool IsAlphanumeric(TextReading state, TextEnv env) => CompositionText.IsAlphanumericAt(state, env, final: false);
 
     /// <summary>今の表示が英字 (か数字) だけか。final なら打ち終わったとみなして判定する (Space・Enter のとき)。</summary>
-    public bool IsAlphanumericAt(bool final) => Mode switch
+    public static bool IsAlphanumericAt(TextReading state, TextEnv env, bool final) => state.Mode switch
     {
         DisplayMode.HalfWidthAlphanumeric or DisplayMode.FullWidthAlphanumeric => true,
-        DisplayMode.Auto => IsNumeric || Segments(final).All(s => s.IsEnglish),
+        DisplayMode.Auto => CompositionText.IsNumeric(state) ? CompositionText.Numeric(state, env).Spans[^1].Kind == SpanKind.English : CompositionText.Segments(state, env).All(s => s.IsEnglish),
         _ => false,
     };
 
-    /// <summary>自動判定の区間分け (Mode が Auto のときに使う)。</summary>
-    /// <param name="final">打ち終わった (Space・Enter で確定・変換する) ときは true。英単語の打ちかけ (amaz → amazon) を英語の根拠にしない。</param>
-    public IReadOnlyList<CompositionSegment> Segments(bool final = false)
-    {
-        // 1 キーごとに、表示・打ち間違いの直し・Space の扱いなどで何度も呼ばれる。区間分けは重い (打った文字のあらゆる区間を調べる) ので、
-        // 打った内容と判定の条件が同じなら前の結果を使い回す。
-        var key = SegmentsKey(final);
-        var slot = final ? 1 : 0;
-        if (_segmentsCache[slot] is { } cached && cached.Key == key && ReferenceEquals(cached.Memory, _detector.Memory) && ReferenceEquals(cached.SpellChecker, _detector.SpellChecker))
-        {
-            return cached.Segments;
-        }
-        var result = ComputeSegments(final);
-        if (FullWidthParentheses) result = [.. result.Select(s => s.IsEnglish && s.Raw is "(" or ")" ? new CompositionSegment(false, s.Raw == "(" ? "（" : "）", s.Raw) : s)];
-        if (LaughterAfterKana) result = SplitLaughter(result);
-        _segmentsCache[slot] = (key, _detector.Memory, _detector.SpellChecker, result);
-        return result;
-    }
+    /// <summary>Markdown 記法の記号だけ (- > * + # ## …) の入力か。Space で、半角の記号と空白で確定する。</summary>
+    public static bool IsMarkdownMarker(CompositionTextState state) =>
+        !state.Options.KanaInput && !state.IsEmpty &&
+        (state.TypedRaw is "-" or ">" or "*" or "+" || (state.TypedRaw.Length <= 6 && state.TypedRaw.All(c => c == '#')));  // 見出しは 6 段まで
 
-    /// <summary>
-    /// 設定「かな + w を笑いにする」: 英語の区間が、1 つのかなの音 + w (new・saw) だけなら、かな (ね・さ) と笑いの w に分ける (issue #713・#492)。
-    /// 前が日本語 (またはなにも無い) ときだけ。前が英語の文 (I saw) のときは、英単語のまま。
-    /// </summary>
-    private IReadOnlyList<CompositionSegment> SplitLaughter(IReadOnlyList<CompositionSegment> segments)
-    {
-        List<CompositionSegment>? changed = null;
-        for (var i = 0; i < segments.Count; i++)
-        {
-            var segment = segments[i];
-            if (segment.IsEnglish && segment.Raw.Length == 3 && segment.Raw[2] is 'w' && !(i > 0 ? segments[i - 1].IsEnglish : PrecedingEnglishSentence) &&
-                char.IsAsciiLetterLower(segment.Raw[0]) && char.IsAsciiLetterLower(segment.Raw[1]) &&
-                _detector.Romaji.Analyze(segment.Raw[..2]) is { IsValid: true, Partial: "" } reading && reading.Kana.Length == 1)
-            {
-                // 前の分割で要素が増えた分、元の i とずれる。ずれ込んだ位置で書き換える (2 つ目以降が別の区間を書き換えていた)
-                changed ??= [.. segments];
-                var at = i + (changed.Count - segments.Count);
-                changed[at] = new CompositionSegment(false, reading.Kana, segment.Raw[..2]);
-                changed.Insert(at + 1, new CompositionSegment(true, "w", "w"));
-            }
-        }
-        return changed ?? segments;
-    }
+    /// <summary>水平線・front matter の区切り (3 個以上の -) だけの入力か。打った半角のまま表示・確定する。</summary>
+    public static bool IsHorizontalRule(TextReading state) => !state.KanaInput && CompositionText.Raw(state).Length >= 3 && CompositionText.Raw(state).All(c => c == '-');
 
-    private readonly (string Key, LanguageMemory? Memory, Detection.IWordChecker? SpellChecker, IReadOnlyList<CompositionSegment> Segments)?[] _segmentsCache = new (string, LanguageMemory?, Detection.IWordChecker?, IReadOnlyList<CompositionSegment>)?[2];
+    /// <summary>表記の規則が見る打った文字。かな入力では、打ったキーの英字・記号は入力した文字でないので空。</summary>
+    internal static string TypedForNotation(TextReading state) => state.KanaInput ? "" : CompositionText.Raw(state);
 
-    /// <summary>区間分けの結果を決めるもの (打った単位・入力途中の子音・前後・判定の強さ・学習した語の版) をつないだもの。</summary>
-    private string SegmentsKey(bool final)
-    {
-        var key = new StringBuilder();
-        foreach (var unit in _units) key.Append(unit.Kana).Append('\u0001').Append(unit.Raw).Append('\u0002');
-        key.Append('\u0003').Append(_pending).Append('\u0003')
-            .Append(PrecedingEnglish switch { true => 'E', false => 'J', null => '-' })
-            .Append(FollowingEnglish switch { true => 'E', false => 'J', null => '-' })
-            .Append(PrecedingEnglishSentence ? 'S' : '-').Append(KanaInput ? 'K' : '-').Append(final ? 'F' : '-')
-            .Append(PrecedingEnglishName ? 'N' : '-').Append(FullWidthParentheses ? 'W' : '-').Append(LaughterAfterKana ? 'L' : '-')
-            .Append((int)EffectiveLevel).Append(':').Append(_detector.Memory?.Version ?? -1)
-            .Append(':').Append((int)Mode).Append(CorrectTypos() ? 'Y' : 'N');
-        return key.ToString();
-    }
+    /// <summary>変換の最初の候補を、入力中の表示と同じ半角にする (* が 2 個以上・---)。当てはまらなければそのまま返す。</summary>
+    public static string AsDisplayedHalfWidth(TextReading state, string candidate, string? clauseRaw) =>
+        CompositionText.IsHorizontalRule(state) ? clauseRaw ?? candidate : NotationRules.Show(ComposedText.Of(SpanKind.Japanese, candidate), TypedForNotation(state), state.Symbols).Text;
 
-    private IReadOnlyList<CompositionSegment> ComputeSegments(bool final)
-    {
-        // Project the corrected reading; retain the original units for Backspace and cursor edits.
-        if (Mode == DisplayMode.Auto && !KanaInput && Pending.Length == 0 && CorrectTypos() &&
-            PersonalRomajiFix?.Invoke(Raw, final) is { } fix)
-            return [new CompositionSegment(false, fix.Kana, Raw)];
-        // 名前を紹介する英文では、辞書にないローマ字の名前も英字で残す。
-        // 手動・かな入力・明示的な日本語学習・後ろの日本語は優先する。
-        var raw = Raw;
-        if (!KanaInput && PrecedingEnglishName && FollowingEnglish != false && EffectiveLevel != DetectionLevel.Manual &&
-            raw.Length > 0 && raw.All(char.IsAsciiLetter) && _detector.Memory?.Get(raw.ToLowerInvariant()) != false)
-            return [new CompositionSegment(true, "", raw)];
-        var segments = SegmentWithProtection(_units, final);
-        return HalfWidthOpeners(segments) is { } adjusted
-            ? SegmentWithProtection(adjusted, final)
-            : segments;
-    }
-
-    private IReadOnlyList<CompositionSegment> SegmentWithProtection(IReadOnlyList<CompositionUnit> units, bool final)
-    {
-        var spans = ProtectedSpans();
-        if (spans.Count == 0)
-            return _detector.Segment(units, Pending, PrecedingEnglish, FollowingEnglish, EffectiveLevel, PrecedingEnglishSentence, KanaInput, final);
-        var raw = Raw;
-        var result = new List<CompositionSegment>();
-        var start = 0;
-        foreach (var span in spans)
-        {
-            AddGap(start, span.Start);
-            result.Add(new CompositionSegment(true, "", raw.Substring(span.Start, span.Length)) { IsProtected = true });
-            start = span.End;
-        }
-        AddGap(start, raw.Length);
-        return result;
-
-        void AddGap(int from, int to)
-        {
-            if (from == to) return;
-            var gapUnits = UnitsInRawRange(units, from, to, out var pending);
-            var segments = _detector.Segment(gapUnits, pending, from == 0 ? PrecedingEnglish : false,
-                to == raw.Length ? FollowingEnglish : false, EffectiveLevel,
-                from == 0 && PrecedingEnglishSentence, KanaInput, final);
-            // 内部の区切りの子音は後の保護文字列とは結合しない。末尾の Pending は表示側が扱う。
-            if (to < raw.Length && pending.Length > 0 && !segments[^1].IsEnglish)
-                segments = [.. segments.Take(segments.Count - 1), segments[^1] with
-                    { Kana = segments[^1].Kana + _detector.Romaji.ConvertLenient(pending.ToLowerInvariant(), final: true) }];
-            result.AddRange(segments);
-        }
-    }
-
-    private List<CompositionUnit> UnitsInRawRange(IReadOnlyList<CompositionUnit> units, int from, int to, out string pending)
-    {
-        var selected = new List<CompositionUnit>();
-        var offset = 0;
-        var partial = false;
-        foreach (var unit in units)
-        {
-            var end = offset + unit.Raw.Length;
-            if (offset < to && end > from)
-            {
-                partial |= offset < from || end > to;
-                selected.Add(unit);
-            }
-            offset = end;
-        }
-        if (partial)
-        {
-            // 構造の境界がローマ字単位の途中に入った場合だけ、その区間の原文を読み直す。
-            var fragment = new CompositionText(_detector);
-            foreach (var c in Raw[from..to]) fragment.Append(c);
-            pending = fragment.Pending;
-            return [.. fragment.Units];
-        }
-        pending = to > offset ? Raw[Math.Max(from, offset)..to] : "";
-        return selected;
-    }
-
-    /// <summary>英数字以外の半角の記号 1 文字か (! . , ? など)。</summary>
-    private static bool IsAsciiSymbol(string raw) => raw is [var c] && c is >= '!' and <= '~' && !char.IsAsciiLetterOrDigit(c);
-
-    /// <summary>開きの記号と、その閉じの記号。</summary>
-    // [ ] は日本語の入力では「」なので、英語の前後でも半角にしない
-    private static readonly Dictionary<string, string> Openers = new() { ["("] = ")", ["{"] = "}", ["\""] = "\"", ["'"] = "'", ["`"] = "`" };
-
-    /// <summary>
-    /// 開きの記号 (「(」「"」) は打った時点ではまだ後ろが分からないので全角になる。後ろが分かったら、
-    /// すぐ後ろが英語 ((Ooh) か、対になる閉じの記号が半角 ("…Go Through!") なら、開きの記号も半角にした単位の並びを返す。変えなければ null。
-    /// ("打ち上げ話はGo Through!" の最初の " だけ全角 ” になっていた、(Ooh … wow…) の ( だけ全角 （ になっていた)
-    /// </summary>
-    private List<CompositionUnit>? HalfWidthOpeners(IReadOnlyList<CompositionSegment> segments)
-    {
-        if (KanaInput || !_units.Any(u => Openers.ContainsKey(u.Raw) && u.Kana != u.Raw)) return null;
-        // 打った英字の 1 文字ずつが英語の区間か
-        var english = new List<bool>();
-        foreach (var segment in segments) foreach (var _ in segment.Raw) english.Add(segment.IsEnglish);
-        var offsets = new int[_units.Count];
-        for (int i = 0, offset = 0; i < _units.Count; offset += _units[i].Raw.Length, i++) offsets[i] = offset;
-        bool IsHalf(int i) => _units[i].Kana == _units[i].Raw || (offsets[i] < english.Count && english[offsets[i]]);
-
-        List<CompositionUnit>? adjusted = null;
-        for (var i = 0; i < _units.Count; i++)
-        {
-            if (!Openers.TryGetValue(_units[i].Raw, out var closer) || _units[i].Kana == _units[i].Raw) continue;
-            if (FullWidthParentheses && _units[i].Raw == "(") continue; // 設定「カッコを全角で入力」: 英語のそばでも全角のまま
-            var nextIsEnglish = i + 1 < _units.Count ? offsets[i + 1] < english.Count && english[offsets[i + 1]] && char.IsAsciiLetter(_units[i + 1].Raw[0])
-                : Pending.Length > 0 && segments.Count > 0 && segments[^1].IsEnglish;
-            var closing = Enumerable.Range(i + 1, _units.Count - i - 1).FirstOrDefault(k => _units[k].Raw == closer, -1);
-            // 閉じの記号が英語の語のすぐ後ろ (間の記号 ! . は飛ばす: …Through!") なら、閉じも、間の記号も半角にする
-            var afterEnglish = -1;
-            if (closing > i)
-            {
-                var k = closing - 1;
-                while (k > i && IsAsciiSymbol(_units[k].Raw)) k--;
-                if (k > i && offsets[k] < english.Count && english[offsets[k]] && char.IsAsciiLetter(_units[k].Raw[^1])) afterEnglish = k;
-            }
-            // まだ閉じていない開きの記号の後ろに英語の語がある ("打ち上げ話はGo + Space で確定するとき) も半角 (英語の文を続けて打っている)
-            var unclosedBeforeEnglish = closing < 0 && Enumerable.Range(i + 1, _units.Count - i - 1)
-                .Any(k => offsets[k] < english.Count && english[offsets[k]] && char.IsAsciiLetter(_units[k].Raw[0]));
-            if (!nextIsEnglish && !(closing >= 0 && IsHalf(closing)) && afterEnglish < 0 && !unclosedBeforeEnglish) continue;
-            adjusted ??= [.. _units];
-            adjusted[i] = _units[i] with { Kana = _units[i].Raw };
-            for (var k = afterEnglish + 1; afterEnglish >= 0 && k <= closing; k++) adjusted[k] = _units[k] with { Kana = _units[k].Raw };
-        }
-        return adjusted;
-    }
-
-    /// <summary>判定の強さが「手動」のとき、標準の判定なら英字にする部分 (提案)。無ければ null。</summary>
-    public string? Suggestion()
-    {
-        if (Mode != DisplayMode.Auto || EffectiveLevel != DetectionLevel.Manual || IsNumeric) return null;
-        var suggested = _detector.Segment(_units, Pending, PrecedingEnglish, FollowingEnglish, DetectionLevel.Balanced, PrecedingEnglishSentence, KanaInput);
-        if (!suggested.Any(s => s.IsEnglish) || suggested.SequenceEqual(Segments())) return null;
-        return string.Join(" ", suggested.Where(s => s.IsEnglish).Select(s => s.Raw));
-    }
-
-    /// <summary>
-    /// 入力欄のキャレットの前の確定済みの文字が英語なら true、日本語なら false、分からなければ null。
-    /// 英語とも日本語とも読める語 (sushi など) の扱いを、後ろ (<see cref="FollowingEnglish"/>) と合わせて決める。
-    /// </summary>
-    public bool? PrecedingEnglish { get; set; }
-
-    /// <summary>キャレットの前が英文の途中 ("I want ") か。日本語の文の中の英単語 (GitHub の) より強い英語の根拠。</summary>
-    public bool PrecedingEnglishSentence { get; set; }
-    public bool PrecedingEnglishName { get; set; }
-
-    /// <summary>キャレットの後ろの文字が英語なら true、日本語なら false、分からなければ null。</summary>
-    public bool? FollowingEnglish { get; set; }
-
-    /// <summary>変換用の区間分け。末尾の入力途中の子音は確定扱い (n → ん) にして日本語区間の読みに含める。</summary>
-    public IReadOnlyList<CompositionSegment> ConversionSegments()
-    {
-        var segments = Segments(final: true).ToList();
-        if (segments.Count > 0 && !segments[^1].IsEnglish)
-        {
-            segments[^1] = segments[^1] with { Kana = segments[^1].Kana + PendingText(final: true) };
-        }
-        return segments;
-    }
-
-    /// <summary>
-    /// <see cref="ConversionSegments"/> の segmentIndex 番目 (日本語の区間) の読みのうち [start, start + length) に対応する、打った英字
-    /// (あぴ → api)。変換の候補に「打ったままの英字」を出すのに使う。読みの区切りが 1 音の区切りと合わないときや、かな入力では null。
-    /// </summary>
-    public string? RawForReading(int segmentIndex, int start, int length)
-    {
-        if (KanaInput) return null;
-        var segments = Segments(final: true);
-        if (segmentIndex < 0 || segmentIndex >= segments.Count) return null;
-        var from = segments.Take(segmentIndex).Sum(s => s.Raw.Length);
-        var units = UnitsInRawRange(_units, from, from + segments[segmentIndex].Raw.Length, out var pending);
-        var pieces = new List<(string Kana, string Raw)>();
-        foreach (var unit in units) pieces.Add((unit.Kana, unit.Raw));
-        if (pending.Length > 0) pieces.Add((_detector.Romaji.ConvertLenient(pending.ToLowerInvariant(), final: true), pending));
-
-        var builder = new StringBuilder();
-        var position = 0;
-        foreach (var (kana, raw) in pieces)
-        {
-            var end = position + kana.Length;
-            if (end > start && position < start + length)
-            {
-                // 1 音の途中で区切れているなら、打った英字に対応させられない。
-                if (position < start || end > start + length) return null;
-                builder.Append(raw);
-            }
-            position = end;
-        }
-        return builder.Length > 0 ? builder.ToString() : null;
-    }
-
-    /// <summary>
-    /// <see cref="ConversionSegments"/> の segmentIndex 番目の区間を、打った英字をローマ字として読んだかな (thin → てぃん)。
-    /// 英語の区間を日本語の文節として読み直すのに使う。ローマ字として読めない英字はそのまま残る。かな入力では打ったかな。
-    /// </summary>
-    public string? KanaForSegment(int segmentIndex)
-    {
-        var segments = Segments(final: true);
-        if (segmentIndex < 0 || segmentIndex >= segments.Count) return null;
-        var unit = 0;
-        for (var s = 0; s < segmentIndex; s++)
-        {
-            var remaining = segments[s].Raw.Length;
-            while (unit < _units.Count && remaining > 0) remaining -= _units[unit++].Raw.Length;
-        }
-        var builder = new StringBuilder();
-        var rawLength = segments[segmentIndex].Raw.Length - (segmentIndex == segments.Count - 1 ? _pending.Length : 0);
-        while (unit < _units.Count && rawLength > 0)
-        {
-            builder.Append(_units[unit].Kana);
-            rawLength -= _units[unit++].Raw.Length;
-        }
-        if (segmentIndex == segments.Count - 1 && _pending.Length > 0) builder.Append(PendingText(final: true));
-        return builder.Length > 0 ? builder.ToString() : null;
-    }
-
-    /// <summary>
-    /// 打った音の列 (かなと元ローマ字)。末尾の入力途中の部分も 1 つの音にして含める。
-    /// 読み直せない英語の文節との区切りを動かすのに使う (変換後の文節の元ローマ字と、打った音との対応を取る)。
-    /// </summary>
-    public IReadOnlyList<(string Kana, string Raw)> FinalUnits()
-    {
-        var list = new List<(string, string)>();
-        foreach (var unit in _units) list.Add((unit.Kana, unit.Raw));
-        if (_pending.Length > 0) list.Add((PendingText(final: true), _pending.ToString()));
-        return list;
-    }
-
-    /// <param name="final">確定・変換のときは true (語末の n を ん にする)。</param>
-    /// <param name="convert">日本語の区間を漢字に変換する関数 (ライブ変換)。null ならかなのまま。</param>
-    public string Display(bool final, Func<string, string>? convert = null) => Mode switch
-    {
-        DisplayMode.HalfWidthAlphanumeric => ApplyCase(Raw, Case),
-        DisplayMode.FullWidthAlphanumeric => ToFullWidth(ApplyCase(Raw, Case)),
-        DisplayMode.Hiragana => AllKana(final),
-        DisplayMode.Katakana => ToKatakana(AllKana(final)),
-        DisplayMode.HalfWidthKatakana => ToHalfWidthKatakana(ToKatakana(AllKana(final))),
-        _ => IsNumeric ? Raw : RenderSegments(final, convert),
-    };
-
-    /// <summary>英字の大文字・小文字を変える (ai → AI / Ai)。</summary>
-    public static string ApplyCase(string text, LetterCase letterCase) => letterCase switch
-    {
-        LetterCase.Upper => text.ToUpperInvariant(),
-        LetterCase.Capitalized => text.Length == 0 ? text : char.ToUpperInvariant(text[0]) + text[1..].ToLowerInvariant(),
-        _ => text,
-    };
-
-    // ---- 保護範囲 (メンション・URL・メール・パス) ----
-
-    private string? _protectedCacheRaw;
-    private IReadOnlyList<ProtectedSpan>? _protectedCache;
-
-    /// <summary>今の原文の保護区間 (原文が変わったら再計算する)。</summary>
-    public IReadOnlyList<ProtectedSpan> ProtectedSpans()
-    {
-        // かな入力では "@" は濁点などのキーで、ローマ字の原文とは意味が違う。保護判定はローマ字入力だけにする。
-        if (KanaInput) return [];
-        var raw = Raw;
-        if (_protectedCache is not null && _protectedCacheRaw == raw) return _protectedCache;
-        _protectedCache = ProtectedSpanScanner.Scan(raw);
-        _protectedCacheRaw = raw;
-        return _protectedCache;
-    }
-
-    /// <summary>原文全体が 1 つの保護区間か (自動変換・幅変換・誤字補正の対象外)。</summary>
-    public bool IsProtectedRaw => !IsEmpty && VerifyProtectedRaw();
-
-    private bool VerifyProtectedRaw()
-    {
-        var spans = ProtectedSpans();
-        return !IsEmpty && spans.Count == 1 && spans[0].Start == 0 && spans[0].End == Raw.Length;
-    }
-
-    /// <summary>原文の末尾が保護区間で終わっているか (Space/Enter/Tab/確定で原文のまま確定する)。</summary>
-    public bool HasProtectedTail
-    {
-        get
-        {
-            var spans = ProtectedSpans();
-            return spans.Count > 0 && spans[^1].End == Raw.Length;
-        }
-    }
-
-    /// <summary>英語区間は英字のまま、日本語区間はかな (または漢字)。保護範囲は打った原文のまま。</summary>
-    public string RenderSegments(bool final, Func<string, string>? convert)
-    {
-        // 保護範囲 (技術的な文字列) は、幅変換・かな化・漢字変換をせずに原文のまま出す (INV-01)。
-        if (VerifyProtectedRaw()) return Raw;
-        var builder = new StringBuilder();
-        var segments = Segments(final);
-        for (var i = 0; i < segments.Count; i++)
-        {
-            var segment = segments[i];
-            if (segment.IsEnglish)
-            {
-                builder.Append(segment.Raw);
-                continue;
-            }
-            var isLast = i == segments.Count - 1;
-            var kana = segment.Kana;
-            var pending = isLast ? PendingText(final) : "";
-            if (final && isLast && pending == "ん")
-            {
-                kana += pending;
-                pending = "";
-            }
-            builder.Append(convert is not null && kana.Length > 0 ? convert(kana) : kana);
-            builder.Append(pending);
-        }
-        return builder.ToString();
-    }
-
-    /// <summary>英語判定を無視してすべてかなにしたもの (F6)。</summary>
-    public string AllKana(bool final) => string.Concat(_units.Select(u => u.Kana)) + PendingText(final);
-
-    /// <summary>
-    /// 日本語の部分の読みに書き間違い (ブレスレッド) があれば、その位置 (単位の範囲) と正しい読みを返す。
-    /// 英語として見せている部分や、入力途中の子音は見ない。読みの区切りが単位の区切りと合わないときも null。
-    /// </summary>
-    public (int Start, int End, Misspelling Misspelling)? FindMisspelling(MisspellingDictionary dictionary)
-    {
-        if (Mode != DisplayMode.Auto || _units.Count == 0) return null;
-        var english = UnitIsEnglish();
-        // 保護区間の ASCII 原文を、日本語の誤字候補としてかなへ書き換えない。
-        // 英語と同じく検索対象から外す。保護区間の外の日本語は従来どおり検査する。
-        var spans = ProtectedSpans();
-        var rawOffset = 0;
-        var spanIndex = 0;
-        for (var i = 0; i < _units.Count; i++)
-        {
-            var end = rawOffset + _units[i].Raw.Length;
-            while (spanIndex < spans.Count && spans[spanIndex].End <= rawOffset) spanIndex++;
-            if (spanIndex < spans.Count && spans[spanIndex].Start < end) english[i] = true;
-            rawOffset = end;
-        }
-        // 日本語の単位が続く範囲ごとに探す。
-        var start = 0;
-        while (start < _units.Count)
-        {
-            if (english[start])
-            {
-                start++;
-                continue;
-            }
-            var end = start;
-            while (end < _units.Count && !english[end]) end++;
-            var offsets = new List<int>();
-            var reading = new StringBuilder();
-            for (var i = start; i < end; i++)
-            {
-                offsets.Add(reading.Length);
-                reading.Append(_units[i].Kana);
-            }
-            offsets.Add(reading.Length);
-            // 語末の n (まだ ん になっていない) も ん として読む (しゅみれーしょn)。
-            if (end == _units.Count && Pending.ToLowerInvariant() is "n" or "nn")
-            {
-                reading.Append('ん');
-                offsets.Add(reading.Length);
-            }
-            if (dictionary.Find(reading.ToString()) is { } found)
-            {
-                var first = offsets.IndexOf(found.Start);
-                var last = offsets.IndexOf(found.Start + found.Length);
-                if (first >= 0 && last > first) return (start + first, start + last, found);
-            }
-            start = end;
-        }
-        return null;
-    }
-
-    /// <summary>ローマ字の打ち間違いを直すもの (null なら直さない)。</summary>
-    public RomajiTypoCorrector? TypoCorrector { get; set; }
-    public Func<string, bool, RomajiFix?>? PersonalRomajiFix { get; set; }
-
-    /// <summary>ローマ字の打ち間違いを直すか (設定)。</summary>
-    public Func<bool> CorrectTypos { get; set; } = () => true;
-
-    /// <summary>
-    /// 英字を続けて打った部分 (ローマ字) の打ち間違いを直す (onegaishimsu → onegaishimasu)。直したら true。
-    /// 確定・変換の直前 (Space・Enter・記号) に呼ぶ。打っている途中は続きを打つと読めることがあり、
-    /// 直し方も続きで変わる (futtemshi の時点では ふってんし、futtemshita まで打てば ふってました) ので直さない。
-    /// 大文字を含む部分・英単語は直さない。
-    /// </summary>
-    public bool FixTypos(bool correct = true)
-    {
-        // 確定・変換の前に、数字の後ろの単位を英字のままにする (5min を 5みん にしない)。打ち間違いを直す設定に関係なく
-        SplitUnitAfterNumber(final: true);
-        Normalize(final: false);
-        // 英字の並びの最後の w の連続 (笑い) はそのまま残し、打ち間違いの直しの対象にもしない
-        KeepLaughter();
-        if (!correct || TypoCorrector is not { } corrector || !CorrectTypos() || Mode != DisplayMode.Auto || KanaInput) return false;
-        var changed = false;
-        // 今の表示で英字に見えている文字 (きょうは|meeting|です の meeting)。ここは直さない
-        // (表示では英単語なのに、確定したら g が が に直されて めえちんがです になっていた)。
-        var shownEnglish = EnglishMask();
-        var offset = 0;
-        var start = 0;
-        while (start < _units.Count)
-        {
-            if (!IsLetters(_units[start].Raw) || IsLaughter(_units[start]))
-            {
-                offset += _units[start].Raw.Length;
-                start++;
-                continue;
-            }
-            var end = start;
-            while (end < _units.Count && IsLetters(_units[end].Raw) && !IsLaughter(_units[end])) end++;
-            var atEnd = end == _units.Count;
-            var letters = string.Concat(_units.Skip(start).Take(end - start).Select(u => u.Raw)) + (atEnd ? Pending : "");
-            var runOffset = offset;
-            offset += letters.Length;
-            // 数字のすぐ後ろの単位 (10|mm|で) は打ち間違いではない
-            var unitAfterNumber = start > 0 && _units[start - 1].Raw is [var digit] && char.IsAsciiDigit(digit) &&
-                UnitWords.Any(u => letters.StartsWith(u, StringComparison.OrdinalIgnoreCase));
-            if (!unitAfterNumber && letters.All(char.IsAsciiLetterLower) && !_detector.IsKnownEnglishWord(letters) &&
-                corrector.FirstUnreadable(letters, final: true) is var first and > 0 &&
-                !(runOffset + first < shownEnglish.Count && shownEnglish[runOffset + first]) &&
-                // 数字のすぐ前の短い英字 (kaibunsyo|rta|2026 の rta) は略語。打ち間違いとして直さない
-                !(end < _units.Count && _units[end].Raw is [var after] && char.IsAsciiDigit(after) && first >= letters.Length - 6) &&
-                !ContainsEnglishWord(letters, first) &&
-                corrector.Fix(letters, final: true) is { } fix)
-            {
-                Diagnostics.Log.Decision($"ローマ字の打ち間違いを直しました: {Diagnostics.Log.Text(fix.Wrong)}→{Diagnostics.Log.Text(fix.Right)}");
-                var analysis = _detector.Romaji.AnalyzeFragment(fix.Right);
-                var units = analysis.Tokens.Select(t => new CompositionUnit(t.Kana, t.Romaji)).ToList();
-                _units.RemoveRange(start, end - start);
-                _units.InsertRange(start, units);
-                if (atEnd)
-                {
-                    _pending.Clear();
-                    _pending.Append(analysis.Partial);
-                    Normalize(final: true);
-                }
-                changed = true;
-                end = start + units.Count;
-            }
-            start = end;
-        }
-        return changed;
-    }
-
-    /// <summary>
-    /// 英字の並びの最後の w の連続は、チャットの笑い (きたw・だねww・www・ほんと？w)。ww を っw と読んだり、打ち間違いとして消したりせず、
-    /// 1 文字ずつ w のまま残す (確定・変換・記号の直前に呼ぶ)。英単語の最後の w (new・aww) はそのまま。
-    /// </summary>
-    private void KeepLaughter()
-    {
-        if (KanaInput || Mode != DisplayMode.Auto) return;
-        // 後ろの英字の並びから順に見る (前を入れ替えると後ろの位置がずれるので)
-        var end = _units.Count;
-        var withPending = _pending.Length > 0;
-        while (end > 0 || withPending)
-        {
-            if (!withPending && !IsLetters(_units[end - 1].Raw))
-            {
-                end--;
-                continue;
-            }
-            var runStart = end;
-            while (runStart > 0 && IsLetters(_units[runStart - 1].Raw)) runStart--;
-            KeepLaughterAt(end, withPending);
-            withPending = false;
-            end = runStart;
-        }
-    }
-
-    /// <summary>笑いとして w のまま残した単位 (打ち間違いの直しの対象にしない)。</summary>
-    private static bool IsLaughter(CompositionUnit unit) => unit.Raw is "w" or "W" && unit.Kana == unit.Raw;
-
-    /// <summary>end の手前で終わる英字の並び (withPending なら入力途中の子音も) の最後の w の連続を、笑いなら w の単位にする。笑いの始まりを返す。</summary>
-    private int KeepLaughterAt(int end, bool withPending)
-    {
-        var pending = withPending ? _pending.ToString() : "";
-        if (!pending.All(c => c is 'w' or 'W')) return end;
-        var start = end;
-        while (start > 0 && _units[start - 1].Raw is [var c] && c is 'w' or 'W' && _units[start - 1].Kana is "っ" or "w" or "W") start--;
-        var count = end - start + pending.Length;
-        if (count == 0) return end;
-        // 1 つだけの w は、日本語のかなの後ろ (きた + w) のときだけ笑いとみなす
-        if (count == 1 && !(start > 0 && _units[start - 1].Kana is [var kana, ..] && kana is >= 'ぁ' and <= 'ヺ')) return end;
-        // 前から続く英単語の終わり (aww・new・show) なら笑いではない。英単語とみなすのは、英字の並びの頭から始まる語か、同梱の辞書の語だけ
-        // (スペルチェッカーの短い語が音の途中から見つかる kiyagat|taw の taw で、笑いの w を英字にしていた)
-        var letters = string.Concat(_units.Skip(start).Take(end - start).Select(u => u.Raw)) + pending;
-        var laugh = letters;
-        // 設定「かな + w を笑いにする」: 1 つのかなの音 (ね・さ) だけの後ろの w は、その 2 つで英単語 (new・saw) にしない (issue #713・#492)。
-        // もっと長い英単語 (snow・window) の終わりは、今までどおり英単語
-        var soleSyllable = LaughterAfterKana && start > 0 && _units[start - 1].Kana is [>= 'ぁ' and <= 'ん'] && _units[start - 1].Raw.All(char.IsAsciiLetter);
-        for (var i = start - 1; i >= 0 && _units[i].Raw.Length > 0 && _units[i].Raw.All(char.IsAsciiLetter); i--)
-        {
-            letters = _units[i].Raw + letters;
-            if (soleSyllable && i == start - 1) continue;
-            var runStart = i == 0 || !IsLetters(_units[i - 1].Raw);
-            if (letters.Length >= 3 && (runStart ? _detector.IsKnownEnglishWord(letters) : _detector.IsListedEnglishWord(letters.ToLowerInvariant()))) return end;
-        }
-        _units.RemoveRange(start, end - start);
-        if (withPending) _pending.Clear();
-        _units.InsertRange(start, laugh.Select(w => new CompositionUnit(w.ToString(), w.ToString())));
-        return start;
-    }
-
-    /// <summary>
-    /// 打った英字 (Raw) の 1 文字ずつが、今の表示で英単語 (5 文字以上の知っている語: meeting) の区間に入っているか。
-    /// 短い語 (onegai|shim|su の shim) は、ローマ字の途中に偶然現れることが多いので含めない (打ち間違いとして直す)。
-    /// </summary>
-    private List<bool> EnglishMask()
-    {
-        var mask = new List<bool>();
-        var segments = Segments(final: false);
-        for (var s = 0; s < segments.Count; s++)
-        {
-            var segment = segments[s];
-            // 英語の語.の後ろの英字 (ドメイン・拡張子: Meltype.amr、MeltypeTip.dll) も、表示のまま英字にする (amr を あめ に直していた: issue #260)
-            if (segment.IsEnglish && s >= 2 && segments[s - 1] is { IsEnglish: true, Raw: "." } && segments[s - 2].IsEnglish && segments[s - 2].Raw.Any(char.IsAsciiLetter))
-            {
-                for (var i = 0; i < segment.Raw.Length; i++) mask.Add(true);
-                continue;
-            }
-            // 5 文字以上の知っている語 (meeting) か、同梱の英語の辞書の 2〜4 文字の語 (user・rta・av)
-            // 4 文字の知っている語で、ローマ字として読めないもの (help・milk) も英語 (help|pe-ji → へおっぺーじ にしない)
-            var lower = segment.Raw.ToLowerInvariant();
-            var word = segment.IsProtected || segment.IsEnglish && (segment.Raw.Length >= 5 && _detector.IsKnownEnglishWord(segment.Raw) || segment.Raw.Length is >= 2 and <= 4 && _detector.IsListedEnglishWord(lower) ||
-                segment.Raw.Length == 4 && _detector.IsKnownEnglishWord(lower) && !_detector.Romaji.Analyze(lower).IsValid ||
-                // 3 文字のスペルチェッカーの語で、最後の子音がかなにならないもの (tab|de の b)。表示で英字にしたものを、確定で打ち間違いとして たべ に直さない (issue #220)
-                segment.Raw.Length == 3 && lower.All(char.IsAsciiLetterLower) && _detector.IsSpellWord(lower) && _detector.Romaji.AnalyzeFragment(lower).Partial.Length > 0);
-            for (var i = 0; i < segment.Raw.Length; i++) mask.Add(word);
-        }
-        return mask;
-    }
-
-    /// <summary>
-    /// 読めない文字 (位置 first) が英単語の一部か。
-    /// 先頭から打った英単語 (google|de、kotlin|ni、ok|no) と、同梱の辞書・固有名詞にある 5 文字以上の英単語 (…github|ni) は直さない。
-    /// スペルチェッカーだけが知っている語は、先頭からの 5 文字以上のときだけ見る
-    /// (日本語のローマ字の途中にも、shims や him のような英単語が偶然現れる)。
-    /// </summary>
-    private bool ContainsEnglishWord(string letters, int first)
-    {
-        for (var s = Math.Max(0, first - 12); s <= first; s++)
-        {
-            for (var e = Math.Min(letters.Length, s + 16); e > first; e--)
-            {
-                var word = letters[s..e];
-                if (s == 0 && word.Length >= 5 && _detector.IsKnownEnglishWord(word)) return true;
-                if ((s == 0 || word.Length >= 5) && _detector.IsListedEnglishWord(word)) return true;
-            }
-        }
-        return false;
-    }
-
-    private static bool IsLetters(string raw) => raw.Length > 0 && raw.All(char.IsAsciiLetter);
-
-    /// <summary>単位 [start, end) の読みを、正しい読み (カタカナ) に置き換える。end が単位の数を超えるときは語末の n も含む。</summary>
-    public void ReplaceReading(int start, int end, string rightKatakana)
-    {
-        var hiragana = KanaChars.ToHiragana(rightKatakana);
-        if (end > _units.Count)
-        {
-            _pending.Clear();
-            end = _units.Count;
-        }
-        _units.RemoveRange(start, end - start);
-        // かなの単位にする (英字の Raw を持たないので、英語と判定されることはない)。
-        _units.InsertRange(start, hiragana.Select(c => new CompositionUnit(c.ToString(), c.ToString())));
-    }
-
-    /// <summary>単位ごとに、英語として見せている区間に入っているか。</summary>
-    private bool[] UnitIsEnglish()
-    {
-        var result = new bool[_units.Count];
-        var unit = 0;
-        foreach (var segment in Segments())
-        {
-            var remaining = segment.Raw.Length;
-            while (unit < _units.Count && remaining > 0)
-            {
-                result[unit] = segment.IsEnglish;
-                remaining -= _units[unit].Raw.Length;
-                unit++;
-            }
-        }
-        return result;
-    }
-
-    private string PendingText(bool final)
-    {
-        var pending = Pending;
-        if (pending.Length == 0) return "";
-        return _detector.Romaji.ConvertLenient(pending.ToLowerInvariant(), final);
-    }
-
-    /// <summary>( ) を全角にするか (設定「カッコを全角で入力」)。</summary>
-    public bool FullWidthParentheses { get; set; }
-
-    /// <summary>[ ] を「」ではなく［］にするか (設定)。</summary>
-    public bool SquareBrackets { get; set; }
-
-    /// <summary>かなの後ろの / を全角の／にするか (設定)。</summary>
-    public bool FullWidthSlash { get; set; }
-
-    /// <summary>1 つのかなの音の後ろの w を笑いにするか (設定)。</summary>
-    public bool LaughterAfterKana { get; set; }
-
-    /// <summary>日本語の中で打った記号 (Microsoft IME と同じく全角)。英語の区間では打ったままの半角で出す。数字と括弧は半角のまま。</summary>
-    private char Symbol(char c) => c switch
-    {
-        '-' => 'ー',
-        // 句読点は設定の組み合わせ (、。 / ，． / ，。 / 、．)。
-        ',' => Comma,
-        '.' => Period,
-        '[' => SquareBrackets ? '［' : '「',
-        ']' => SquareBrackets ? '］' : '」',
-        // ASCII の括弧はチャット本文でもそのまま使われるため、入力した幅を保つ。
-        '(' => FullWidthParentheses ? '（' : '(',
-        ')' => FullWidthParentheses ? '）' : ')',
-        // ! ? は Microsoft IME と同じく全角 (テスターのチャットでも、日本語の後ろの ？ ！ は 96% が全角だった)。
-        // : ; | はチャット本文でも半角で使うので、入力した幅を保つ。
-        ':' => ':',
-        ';' => ';',
-        '|' => '|',
-        '~' => '～',
-        '\'' => '’',
-        '"' => '”',
-        // @ はメールアドレス・メンション、/ は URL・日付・パスで使うので、日本語の中でも半角のまま (Space で ＠ ／ ・)。
-        '@' => '@',
-        // # はハッシュタグ・チャンネル名 (Discord の #雑談) で使うので半角のまま (Space で ＃)。
-        '#' => '#',
-        '/' => '/',
-        // JIS キーボードの ￥ キー
-        '\\' => '￥',
-        _ when c is >= '!' and <= '~' && !char.IsAsciiLetterOrDigit(c) => (char)(c + 0xFEE0),
-        _ => c,
-    };
-
-    /// <summary>全角の記号 (＃ （ ％ ’ ￥) を半角に戻す。かな・漢字・句読点 (、。「」ー) はそのまま。</summary>
-    public static string SymbolsToHalfWidth(string text)
-    {
-        var chars = text.ToCharArray();
-        for (var i = 0; i < chars.Length; i++)
-        {
-            chars[i] = chars[i] switch
-            {
-                '’' => '\'',
-                '”' => '"',
-                '￥' => '¥',
-                >= '！' and <= '～' when !char.IsLetterOrDigit(chars[i]) => (char)(chars[i] - 0xFEE0),
-                _ => chars[i],
-            };
-        }
-        return new string(chars);
-    }
-
-    /// <summary>z + 記号 (Microsoft IME と同じ): z/ → ・、z. → …、z, → ‥、z- → ～、z[ → 『、z] → 』。zh zj zk zl → ← ↓ ↑ →。</summary>
-    private static char? ZSymbol(char c) => char.ToLowerInvariant(c) switch
-    {
-        '/' => '・',
-        '.' => '…',
-        ',' => '‥',
-        '-' => '～',
-        '[' => '『',
-        ']' => '』',
-        'h' => '←',
-        'j' => '↓',
-        'k' => '↑',
-        'l' => '→',
-        _ => null,
-    };
-
-    public static string ToKatakana(string hiragana) => KanaChars.ToKatakana(hiragana);
-
-    /// <summary>全角カタカナを半角カタカナにする。濁点・半濁点は半角の ﾞ / ﾟ に分ける。</summary>
-    public static string ToHalfWidthKatakana(string katakana)
-    {
-        const string full = "。「」、・ヲァィゥェォャュョッーアイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワンヵヶ";
-        const string half = "｡｢｣､･ｦｧｨｩｪｫｬｭｮｯｰｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝｶｹ";
-        var builder = new StringBuilder(katakana.Length);
-        foreach (var c in katakana.Normalize(NormalizationForm.FormD))
-        {
-            if (c is '\u3099' or '゛')
-            {
-                builder.Append('ﾞ');
-                continue;
-            }
-            if (c is '\u309A' or '゜')
-            {
-                builder.Append('ﾟ');
-                continue;
-            }
-            var index = full.IndexOf(c);
-            builder.Append(index >= 0 ? half[index] : c);
-        }
-        return builder.ToString();
-    }
-
-    public static string ToFullWidth(string text)
-    {
-        var chars = text.ToCharArray();
-        for (var i = 0; i < chars.Length; i++)
-        {
-            if (chars[i] is >= '!' and <= '~') chars[i] = (char)(chars[i] + 0xFEE0);
-            else if (chars[i] == ' ') chars[i] = '　';
-        }
-        return new string(chars);
-    }
 }

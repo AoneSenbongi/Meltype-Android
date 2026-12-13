@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Text;
 using System.Text.Json;
-using Meltype.Composition;
+using Meltype.Dictionary;
 
 namespace Meltype.AndroidCore;
 
@@ -17,9 +17,10 @@ public sealed class AndroidUserDictionary
     public AndroidUserDictionary(string path)
     {
         _path = path;
-        if (File.Exists(path)) _words = Parse(File.ReadAllBytes(path)).Words;
+        if (File.Exists(path)) _words = [.. ReadWords(path)];
         Rebuild();
     }
+    public static IReadOnlyList<UserWord> ReadWords(string path) => Parse(File.ReadAllBytes(path)).Words;
     public IReadOnlyList<string> Lookup(string reading) => _words.Where(w => w.Reading == reading).Select(w => w.Word).Reverse().ToArray();
     public int Add(string reading, string word) => Merge([Validate(reading, word)]);
 
@@ -69,7 +70,7 @@ public sealed class AndroidUserDictionary
     private void Rebuild()
     {
         var dictionary = new UserDictionary(null, builtIn: false);
-        dictionary.AddRange(_words.Where(w => w.Reading.Length >= UserDictionary.MinReadingLength));
+        dictionary.AddRange(_words.Where(w => w.Reading.Length >= UserDictionary.MinRegisteredReadingLength));
         CompositionDictionary = dictionary;
     }
     private static UserWord Validate(string reading, string word)

@@ -7,7 +7,7 @@ using Meltype.Composition;
 namespace Meltype.AndroidCore;
 
 /// <summary>Serialized CPU inference. No networking, text logging, or document access.</summary>
-public sealed class NativeZenzEvaluator(string modelPath, Action? prepareModel = null) : IContextEvaluator, IContextScorer, IDisposable
+public sealed class NativeZenzEvaluator(string modelPath, Action? prepareModel = null, string? expectedModelSha256 = null) : IContextEvaluator, IContextScorer, IDisposable
 {
     public const string ModelSha256 = "29C223D4C23327B80FD13EBB5AB2555057A46317997D5DA391584FFBEF0DB673";
     private readonly object _gate = new();
@@ -26,7 +26,7 @@ public sealed class NativeZenzEvaluator(string modelPath, Action? prepareModel =
         {
             prepareModel?.Invoke();
             using var model = File.OpenRead(modelPath);
-            if (Convert.ToHexString(SHA256.HashData(model)) != ModelSha256) { _unavailable = true; return false; }
+            if (Convert.ToHexString(SHA256.HashData(model)) != (expectedModelSha256 ?? ModelSha256)) { _unavailable = true; return false; }
             if (_disposed) return false;
             _handle = Create(modelPath, Math.Clamp(Environment.ProcessorCount / 2, 1, 4));
             _unavailable = _handle == IntPtr.Zero;
@@ -117,6 +117,32 @@ public sealed class NativeZenzEvaluator(string modelPath, Action? prepareModel =
             }
         });
     }
+
+    internal Task<double[]?> ScoreProseAsync(string prompt, string[] completions, CancellationToken cancellation) =>
+        Task.Run<double[]?>(() =>
+        {
+            lock (_gate)
+            {
+                if (cancellation.IsCancellationRequested || !EnsureLoaded() || cancellation.IsCancellationRequested) return null;
+                try
+                {
+                    using var registration = cancellation.Register(() => Cancel(_handle));
+                    var scores = new double[completions.Length];
+                    return ScoreProse(_handle, prompt, string.Join('\n', completions), scores, scores.Length, 1400) == 0 &&
+                        !cancellation.IsCancellationRequested && scores.All(double.IsFinite) ? scores : null;
+                }
+                catch (Exception error) when (error is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+                {
+                    _unavailable = true;
+                    Diagnostics.Log.Warn("Nazunaを使用できません: " + error.GetType().Name);
+                    return null;
+                }
+            }
+        }, cancellation);
+
+    [DllImport("meltype_zenz", EntryPoint = "meltype_nazuna_score", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int ScoreProse(IntPtr handle, [MarshalAs(UnmanagedType.LPUTF8Str)] string prompt,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string completions, [Out] double[] scores, int count, int timeoutMs);
 
     public void Dispose()
     {

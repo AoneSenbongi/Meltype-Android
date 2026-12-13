@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 Yukishiro
+// Copyright (C) 2026 Meltype Contributors
 
 namespace Meltype.Detection;
 
@@ -8,14 +8,11 @@ namespace Meltype.Detection;
 /// 辞書には「ローマ字としても読める英単語」と日本語由来の外来語 (sushi, kana …) を重点的に入れてある。
 /// ローマ字として成立しない綴り (th, l, v, 子音連続 …) は RomajiDetector 側で英語扱いになる。
 /// </summary>
-public sealed class EnglishDetector
+internal sealed class EnglishDetector
 {
-    public WordList Words { get; } = new();
+    internal WordList Words { get; }
 
-    public EnglishDetector(IEnumerable<string> words)
-    {
-        foreach (var word in words) Words.Add(word);
-    }
+    public EnglishDetector(IEnumerable<string> words) => Words = new(words);
 
     public bool IsPrefix(string letters) => letters.Length >= 2 && Words.HasPrefix(letters);
 

@@ -1,0 +1,6 @@
+Nazuna small Q8_0
+Copyright Kazuma Naka
+Licensed under the Apache License, Version 2.0.
+https://huggingface.co/KazumaNaka/nazuna
+Revision: 100e7793daa434b1fbdf30976888c9db73c15d80
+SHA-256: 51c2ef57d1859d4a6c940b0c213c0c992e1e14d0c63cd18bf14c752d4c66a50c

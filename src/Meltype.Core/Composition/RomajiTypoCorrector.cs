@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Yukishiro
 
 using Meltype.Detection;
+using Meltype.Libraries.Lexicon;
 
 namespace Meltype.Composition;
 
@@ -14,7 +15,7 @@ public readonly record struct RomajiFix(string Wrong, string Right, string Kana)
 /// (隣のキーとの打ち間違い・入れ替わり・抜け・余計な 1 文字) のうち、よく使う語の読みでいちばん自然に区切れるものを選ぶ。
 /// 直したところが知っている語 (2 文字以上か、ます・です・て などの付属語) に入らなければ直さない。
 /// </summary>
-public sealed class RomajiTypoCorrector
+internal sealed class RomajiTypoCorrector
 {
     private readonly RomajiDetector _romaji;
     private readonly HashSet<string> _words = new(StringComparer.Ordinal);
@@ -24,7 +25,7 @@ public sealed class RomajiTypoCorrector
     {
         _romaji = romaji;
         foreach (var word in FunctionWords) Add(word);
-        foreach (var line in Detection.DictionarySource.DataLines(readings))
+        foreach (var line in DictionarySource.DataLines(readings))
         {
             var parts = line.Split('\t');
             Add(parts[0]);

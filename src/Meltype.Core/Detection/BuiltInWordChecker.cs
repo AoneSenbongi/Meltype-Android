@@ -1,32 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 Yukishiro
+// Copyright (C) 2026 Meltype Contributors
+
+using Meltype.Libraries.Lexicon;
 
 namespace Meltype.Detection;
 
 /// <summary>
 /// 同梱のよく使う英単語の一覧 (dictionaries/english-words.txt、SCOWL から作成) で英単語かを調べる。
-/// Windows のスペルチェッカーが使えない環境 (Mac 版・Linux 版・テスト) で、その代わりに使う。打ち間違いの自動修正は無い。
+/// 全 OS で同じ判定にするため、OS のスペルチェッカーは使わない (#1508)。
 /// </summary>
-public sealed class BuiltInWordChecker : IWordChecker
+internal sealed class BuiltInWordChecker
 {
-    private static readonly Lazy<BuiltInWordChecker> SharedInstance = new(() => new BuiltInWordChecker(DictionarySource.ReadEmbedded("english-words.txt")));
+    private static readonly Lazy<BuiltInWordChecker> SharedInstance = new(() => new BuiltInWordChecker(DictionarySource.EnglishWords));
 
     /// <summary>同梱の一覧を読んだもの (最初に使うときに読む)。</summary>
     public static BuiltInWordChecker Shared => SharedInstance.Value;
 
-    private readonly HashSet<string> _words = new(StringComparer.Ordinal);
+    private readonly PackedWordSet _words;
 
-    public BuiltInWordChecker(string text)
-    {
-        foreach (var line in text.Split('\n'))
-        {
-            var word = line.Trim();
-            if (word.Length > 0 && word[0] != '#') _words.Add(word);
-        }
-    }
+    private BuiltInWordChecker(PackedWordSet words) => _words = words;
 
-    public bool IsAvailable => _words.Count > 0;
-
+    /// <summary>小文字の英単語 (a-z だけ) が、一覧にあるか。</summary>
     public bool IsWord(string lower) => _words.Contains(lower);
-    internal bool IsWord(ReadOnlySpan<char> lower) => _words.GetAlternateLookup<ReadOnlySpan<char>>().Contains(lower);
+    internal bool IsWord(ReadOnlySpan<char> lower) => _words.Contains(lower);
+    internal bool HasPrefix(ReadOnlySpan<char> lower) => _words.HasPrefix(lower);
 }

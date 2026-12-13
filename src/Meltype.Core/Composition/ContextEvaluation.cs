@@ -9,9 +9,6 @@ public sealed record ReadingCandidate(string Reading, string Text, double EditCo
 public sealed record ContextRequest(string Reading, string Left, string Right, IReadOnlyList<string> Candidates,
     bool RomanTypo = false, ModelNumberBoundary? ModelBoundary = null, bool KanaConversion = false, bool ReconvertAccepted = false, bool GodanRanking = false, IReadOnlyList<ReadingCandidate>? ReadingCandidates = null);
 
-/// <summary>zenzが自動変換の表示へ適用した変更 (読み・適用後の表記・適用前の基準表記)。</summary>
-public sealed record ZenzAppliedConversion(string Reading, string Text, string Baseline);
-
 public interface IContextEvaluator
 {
     Task<string?> EvaluateAsync(ContextRequest request, CancellationToken cancellation);
@@ -20,65 +17,6 @@ public interface IContextEvaluator
 public interface IContextScorer
 {
     Task<IReadOnlyList<double>?> ScoreAsync(ContextRequest request, IReadOnlyList<string> candidates, CancellationToken cancellation);
-}
-
-/// <summary>Owner-thread state machine. Workers never touch the controller or the application's document.</summary>
-public sealed class ContextEvaluation(IContextEvaluator evaluator, int debounceMs = 180, int timeoutMs = 1500) : IDisposable
-{
-    private string? _key;
-    private ContextRequest? _request;
-    private Task<string?>? _task;
-    private CancellationTokenSource? _cancel;
-    private long _due, _deadline;
-    private bool _started;
-    public bool Pending => _request is not null && (!_started || _task is not null);
-
-    public void Update(ContextRequest request, long now)
-    {
-        var key = JsonSerializer.Serialize(request);
-        if (_key == key) return;
-        Reset(); _key = key;
-        if (request.Candidates.Count < (request.KanaConversion ? 1 : 2) || request.Reading.Length > 100) return;
-        _request = request with { Candidates = request.Candidates.ToArray() };
-        _due = now + debounceMs;
-    }
-
-    public string? Poll(long now)
-    {
-        if (_request is null) return null;
-        if (!_started && now >= _due)
-        {
-            _started = true; _deadline = now + timeoutMs;
-            _cancel = new CancellationTokenSource(timeoutMs);
-            // Evaluators return promptly; model work is asynchronous and never touches owner state.
-            var request = _request; var token = _cancel.Token;
-            try { _task = evaluator.EvaluateAsync(request, token); }
-            catch (Exception e) { _task = Task.FromException<string?>(e); }
-        }
-        if (_task is null) return null;
-        if (now >= _deadline) { _cancel?.Cancel(); Observe(_task); _task = null; return null; }
-        if (!_task.IsCompleted) return null;
-        var task = _task; _task = null;
-        if (!task.IsCompletedSuccessfully)
-        {
-            if (task.Exception is { } error) Diagnostics.Log.Warn("文脈補正を採用できませんでした: " + error.GetBaseException().GetType().Name);
-            Observe(task); return null;
-        }
-        var result = task.Result;
-        return result is not null && (_request.KanaConversion ? ZenzCandidateRules.AllowsCandidate(_request,result) : _request.Candidates.Contains(result,StringComparer.Ordinal)) ? result : null;
-    }
-
-    private static void Observe(Task task) => _ = task.ContinueWith(t => _ = t.Exception,
-        CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
-
-    public void Reset()
-    {
-        _cancel?.Cancel(); _cancel?.Dispose(); _cancel = null;
-        if (_task is not null) Observe(_task);
-        _task = null; _request = null; _key = null; _started = false;
-    }
-
-    public void Dispose() => Reset();
 }
 
 public static class ZenzCandidateRules
@@ -130,10 +68,12 @@ public static class ZenzCandidateRules
         return first[..length];
     }
 
+    public static string ToKatakana(string reading) => Meltype.Libraries.Chars.KanaChars.ToKatakana(reading);
+
     public static string Prompt(ContextRequest request) =>
         (request.Left.Length == 0 ? (request.KanaConversion ? "\uEE02。" : "") : "\uEE02" + request.Left[^Math.Min(256, request.Left.Length)..]) +
         (request.Right.Length == 0 ? "" : "\uEE07" + request.Right[..Math.Min(128, request.Right.Length)]) +
-        "\uEE00" + CompositionText.ToKatakana(request.Reading) + "\uEE01" + LiteralPrefix(request);
+        "\uEE00" + ToKatakana(request.Reading) + "\uEE01" + LiteralPrefix(request);
 
     public static string Grammar(ContextRequest request) => "root ::= " + string.Join(" | ", request.Candidates.Distinct(StringComparer.Ordinal)
         .Select(s => JsonSerializer.Serialize(s[LiteralPrefix(request).Length..], new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping })));

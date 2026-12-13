@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 Yukishiro
+// Copyright (C) 2026 Meltype Contributors
 
 namespace Meltype.Detection;
 
@@ -8,7 +8,7 @@ namespace Meltype.Detection;
 /// JIS かな配列として読み替え、日本語としての妥当性 (辞書との前方一致) を評価する。
 /// ローマ字入力かかな入力かを厳密に識別する必要はなく、日本語らしさの加点だけを返す。
 /// </summary>
-public sealed class KanaDetector
+internal sealed class KanaDetector
 {
     // JIS かな配列 (Shift なし)。仮想キーコードは日本語 106/109 キーボードのもの。
     private static readonly Dictionary<int, char> JisKana = new()
@@ -50,16 +50,6 @@ public sealed class KanaDetector
 
     public static bool IsKanaKey(int vk) => JisKana.ContainsKey(vk);
 
-    /// <summary>かな文字を打つ JIS かなキーと Shift の有無。かな入力で扱えない文字なら null。</summary>
-    public static (int Vk, bool Shift)? KeyForKana(char kana)
-    {
-        foreach (var (vk, shifted) in JisKanaShift)
-            if (shifted == kana) return (vk, true);
-        foreach (var (vk, value) in JisKana)
-            if (value == kana) return (vk, false);
-        return null;
-    }
-
     /// <summary>JIS かな配列でそのキーが入力するかな (濁点・半濁点のキーは ゛ ゜)。かなのキーでなければ null。</summary>
     public static char? KanaForKey(int vk, bool shift) =>
         shift && JisKanaShift.TryGetValue(vk, out var shifted) ? shifted : JisKana.TryGetValue(vk, out var kana) ? kana : null;
@@ -73,8 +63,9 @@ public sealed class KanaDetector
         return index >= 0 && index % 2 == 0 ? table[index + 1] : null;
     }
 
-    /// <summary>辞書の日本語の語か、その先頭と一致するかな (2 文字以上)。</summary>
-    public bool IsJapaneseWordOrPrefix(string kana) => kana.Length >= 2 && (_words.Contains(kana) || _prefixes.Contains(kana));
+    /// <summary>辞書 (japanese.txt) の日本語の語のかなか。</summary>
+    public bool IsJapaneseWord(string kana) => _words.Contains(kana);
+
 
     /// <summary>仮想キー列をかな文字列にする。濁点・半濁点キーは直前の文字に合成する。</summary>
     public static string? ToKana(IReadOnlyList<int> keys)

@@ -160,6 +160,18 @@ internal static class KeyboardInteractionTests
         restarted.Open(103, null);
         restarted.Open(103, "private");
         if (restarted.Text != "private") throw new Exception("An ineligible editor must not consume a copy before an eligible editor can offer it");
+        restarted.Open(104, null, hasImage: true);
+        if (!restarted.HasImage || restarted.Text != null) throw new Exception("A copied image must be offered without text");
+        restarted.Open(104, null, hasImage: true);
+        if (!restarted.HasImage) throw new Exception("Restarting the input view must keep the image offer");
+        restarted.Dismiss();
+        restarted.Open(104, null, hasImage: true);
+        if (restarted.HasImage) throw new Exception("A dismissed image must not appear again without a fresh copy");
+        restarted.Open(105, null);
+        restarted.Open(105, null, hasImage: true);
+        if (!restarted.HasImage) throw new Exception("An unsupported editor must not consume the image offer");
+        restarted.Open(106, "text");
+        if (restarted.HasImage || restarted.Text != "text") throw new Exception("New text must replace the image offer");
         clips.Add("copied");
         if (!clips.Items.Contains("copied")) throw new Exception("Dismiss must retain clipboard history");
         // 連打で一周後に小さいかなへ進み、大⇔小タップで濁点が付く (セッション経由)。

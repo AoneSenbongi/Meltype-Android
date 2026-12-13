@@ -38,7 +38,7 @@ public static class Kana12Keyboard
              Up: new("", "小", Kind: GodanActionKind.SmallLarge),
              Right: new("", "゜", Kind: GodanActionKind.Handakuten),
              Down: Mark("・", GodanActionKind.Punctuation)),
-         Key("わ", "わ", "を", "ん", null, null),
+         Key("わ", "わ", "を", "ん", "ー", "～"),
          new GodanKey("、", Mark("、", GodanActionKind.Punctuation),
              Left: Mark("。", GodanActionKind.Punctuation),
              Up: Mark("?", GodanActionKind.Punctuation),
@@ -101,7 +101,7 @@ public static class Kana12Keyboard
         if (key.Label == "わ")
         {
             var wa = new List<GodanAction>();
-            foreach (var action in new GodanAction?[] { key.Tap, key.Left, key.Down, key.Up, key.Right })
+            foreach (var action in new GodanAction?[] { key.Tap, key.Left, key.Up, key.Right, key.Down })
                 if (action is { Kind: GodanActionKind.Input } && wa.All(x => x.Input != action.Input)) wa.Add(action);
             wa.Add(new("ゎ", "ゎ")); wa.Add(new("ー", "ー"));
             return [.. wa];

@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-using Meltype.Detection;
 namespace Meltype.AndroidCore;
 
 public sealed class NextKeyPrediction
@@ -14,8 +13,20 @@ public sealed class NextKeyPrediction
                 counts[word[i]] = counts.GetValueOrDefault(word[i]) + 1;
             }
     }
-    public static NextKeyPrediction BuiltIn() => new(new[] {"english.txt", "japanese.txt"}
-        .SelectMany(name => WordList.ParseWords(DictionarySource.ReadEmbedded(name))));
+    public static NextKeyPrediction BuiltIn() => new(new[] { "english.txt", "japanese.txt" }.SelectMany(ReadDictionary));
+    private static IEnumerable<string> ReadDictionary(string name)
+    {
+        using var stream = typeof(Meltype.Ime.MeltypeRuntime).Assembly.GetManifestResourceStream($"Meltype.dictionaries.{name}");
+        if (stream is null) yield break;
+        using var reader = new StreamReader(stream);
+        string? line;
+        while ((line = reader.ReadLine()) is not null)
+        {
+            var content = line.Split('#', 2)[0];
+            foreach (var word in content.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+                yield return word.ToLowerInvariant();
+        }
+    }
     public double Probability(string prefix, char letter)
     {
         // Japanese romaji can contain several joined dictionary words.

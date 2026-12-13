@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 Yukishiro
+// Copyright (C) 2026 Meltype Contributors
+
+using Meltype.Libraries.Lexicon;
 
 namespace Meltype.Detection;
 
@@ -7,7 +9,7 @@ namespace Meltype.Detection;
 /// 英語の固有名詞 (dictionaries/propernouns.txt)。小文字で引き、正しい大文字小文字の形 (GitHub, iPhone) を返す。
 /// ローマ字としても読めてしまう固有名詞 (amazon, adobe) を英語として扱うのに使う。
 /// </summary>
-public sealed class ProperNouns
+internal sealed class ProperNouns
 {
     private readonly Dictionary<string, string> _canonical = new(StringComparer.Ordinal);
     private readonly WordList _words = new();
@@ -15,32 +17,32 @@ public sealed class ProperNouns
     public static ProperNouns Load(string? userDirectory)
     {
         var nouns = new ProperNouns();
+        // propernouns.txt を後に読み、同じ語の大文字・小文字は propernouns.txt の形にする (Asus・Nvidia)
+        nouns.AddText(DictionarySource.ReadEmbedded("brands.txt"));
         nouns.AddText(DictionarySource.ReadEmbedded("propernouns.txt"));
-        // 上流 1.6.0 の国名辞書 (countries.txt) は、この Fork の Google 判定では ast などの子音略入力と衝突したため入れない。
-        if (userDirectory is not null)
-        {
-            var path = Path.Combine(userDirectory, "propernouns.txt");
-            try
-            {
-                if (File.Exists(path)) nouns.AddText(File.ReadAllText(path));
-            }
-            catch (Exception ex)
-            {
-                Diagnostics.Log.Warn($"ユーザーの固有名詞辞書を読めませんでした: {ex.Message}");
-            }
-        }
+        // Unicode CLDR の国・地域名の語 (tools/make-countries.ts で作る。#1615)。
+        // ワークアラウンド (#1869): ローマ字として最後まで読める語 (Oman・San・Mayotte) は入れない。
+        // 固有名詞を語の頭でも英語と判定するので、日本語の語の頭とぶつかる (omanjuu → oman中)。
+        // #1869 で判定を直したら、この絞り込みを外して国名の語をすべて入れる (#1615 の方針)。
+        // それまで英語にしたい国名は、確かめて propernouns.txt に書く (Benin・Panama)
+        var romaji = new RomajiDetector();
+        nouns.AddText(DictionarySource.ReadEmbedded("countries.txt"), word => romaji.Analyze(word) is not { IsValid: true, Partial: "" or "n" });
+        Config.DataFile.LoadUserText(userDirectory, "propernouns.txt", "ユーザーの固有名詞辞書", text => nouns.AddText(text));
         return nouns;
     }
 
-    public void AddText(string text)
+    /// <param name="accept">小文字の語を入れるか。null ならすべて入れる。</param>
+    public void AddText(string text, Func<string, bool>? accept = null)
     {
         foreach (var line in DictionarySource.LinesWithoutComments(text))
         {
             foreach (var word in line.Split([' ', '\t', '\r', ','], StringSplitOptions.RemoveEmptyEntries))
             {
-                if (!word.All(char.IsAsciiLetterOrDigit)) continue;
+                // 記号を含む名前 (.NET・Node.js・C++) も入れる。英字のほかに数字・記号を含む語は、ReadingLattice が前後の日本語と区切って英字にする
+                if (!word.All(c => c is > ' ' and < '\x7f')) continue;
                 var lower = word.ToLowerInvariant();
-                _canonical.TryAdd(lower, word);
+                if (accept?.Invoke(lower) == false) continue;
+                _canonical[lower] = word;
                 _words.Add(lower);
             }
         }
@@ -57,4 +59,30 @@ public sealed class ProperNouns
 
     /// <summary>正しい大文字小文字の形。固有名詞でなければ null。</summary>
     public string? Canonical(string lower) => _canonical.TryGetValue(lower, out var word) ? word : null;
+
+    /// <summary>
+    /// すべて小文字で打った語を自動で正しい大文字小文字に直す形 (iphone → iPhone、iphone's → iPhone's)。直さないなら null。
+    /// 直すのは、語の途中で Shift を押し直す手間がかかり、文章では小文字で書くことのない語 (iPhone・GitHub・macOS):
+    /// 大文字・小文字が混在し、2 文字目以降に大文字を含む固有名詞。
+    /// 先頭だけ大文字 (Google) や全大文字 (LINE) の語は、小文字で書く人もいるので直さない。
+    /// 自分で大文字を混ぜて打った語 (IPHONE) は、打ったままにする。
+    /// </summary>
+    public string? AutoCanonical(string raw)
+    {
+        if (raw.EndsWith("'s", StringComparison.Ordinal))
+            return AutoCanonical(raw[..^2]) is { } stem ? stem + "'s" : null;
+        return _canonical.TryGetValue(raw, out var word) && IsMixedInternalUpper(word) ? word : null;
+    }
+
+    private static bool IsMixedInternalUpper(string word)
+    {
+        var hasLower = false;
+        var hasInternalUpper = false;
+        for (var i = 0; i < word.Length; i++)
+        {
+            if (char.IsAsciiLetterLower(word[i])) hasLower = true;
+            else if (i > 0 && char.IsAsciiLetterUpper(word[i])) hasInternalUpper = true;
+        }
+        return hasLower && hasInternalUpper;
+    }
 }

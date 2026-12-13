@@ -10,7 +10,7 @@ public static class GodanCandidateScoring
         (request.Left.Length == 0 ? "" : "\uEE02" + request.Left) +
         (request.Right.Length == 0 ? "" : "\uEE07" + request.Right) + "\uEE00";
     public static string Completion(ReadingCandidate candidate) =>
-        CompositionText.ToKatakana(candidate.Reading) + "\uEE01" + candidate.Text;
+        ZenzCandidateRules.ToKatakana(candidate.Reading) + "\uEE01" + candidate.Text;
 
     public static IReadOnlyList<ReadingCandidate> Options(ContextRequest request) =>
         (request.ReadingCandidates ?? request.Candidates.Select(c => new ReadingCandidate(request.Reading,c)).ToArray())

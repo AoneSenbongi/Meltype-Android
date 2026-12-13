@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Diagnostics;
 using System.Text;
-using Meltype.Composition;
 
 namespace Meltype.AndroidCore;
 
+public sealed record AndroidMozcClause(string Reading, string Text);
+
 /// <summary>Embedded OSS Mozc with a private session. Learning is explicit and verifies every selected clause.</summary>
-public sealed class AndroidMozcConverter : IKanjiConverter, ILearningConverter
+public sealed class AndroidMozcConverter
 {
     private readonly Func<byte[], byte[]> _transport;
     private readonly bool _learning;
@@ -14,7 +15,7 @@ public sealed class AndroidMozcConverter : IKanjiConverter, ILearningConverter
     private bool CanLearn => _learning && LearningEnabled();
     private readonly object _gate = new();
     private readonly Dictionary<string, IReadOnlyList<string>> _candidates = new(StringComparer.Ordinal);
-    private sealed record SavedConversion(ConversionClause[] Clauses, Dictionary<string, string[]> Candidates);
+    private sealed record SavedConversion(AndroidMozcClause[] Clauses, Dictionary<string, string[]> Candidates);
     private readonly Dictionary<(string Reading, string? Context, bool SingleClause), SavedConversion> _results = [];
     private bool? _resultLearningMode;
 
@@ -45,12 +46,12 @@ public sealed class AndroidMozcConverter : IKanjiConverter, ILearningConverter
         }
     }
 
-    public IReadOnlyList<ConversionClause>? ConvertClauses(string hiragana, string? context = null)
+    public IReadOnlyList<AndroidMozcClause>? ConvertClauses(string hiragana, string? context = null)
     {
         lock (_gate) return ConvertCore(hiragana, context);
     }
 
-    private IReadOnlyList<ConversionClause>? ConvertCore(string hiragana, string? context, Stopwatch? operationDeadline = null, bool singleClause = false)
+    private IReadOnlyList<AndroidMozcClause>? ConvertCore(string hiragana, string? context, Stopwatch? operationDeadline = null, bool singleClause = false)
     {
         if (hiragana.Length is 0 or > 100 || hiragana.Any(char.IsControl)) return null;
         CheckLearningMode();
@@ -101,7 +102,7 @@ public sealed class AndroidMozcConverter : IKanjiConverter, ILearningConverter
             for (var i = 0; i < clauses.Count; i++)
             {
                 var original = hiragana.Substring(offset, clauses[i].Reading.Length);
-                clauses[i] = new ConversionClause(original, RestoreSymbolWidth(clauses[i].Text, original));
+                clauses[i] = new AndroidMozcClause(original, RestoreSymbolWidth(clauses[i].Text, original));
                 offset += original.Length;
             }
             for (var index = 0; index < clauses.Count; index++)
@@ -118,7 +119,7 @@ public sealed class AndroidMozcConverter : IKanjiConverter, ILearningConverter
         catch (Exception ex)
         {
             _candidates.Clear();
-            Diagnostics.Log.Warn($"Mozcの変換に失敗しました: {ex.Message}");
+            Trace.TraceWarning($"Mozcの変換に失敗しました: {ex.Message}");
             return null;
         }
         finally
@@ -126,15 +127,15 @@ public sealed class AndroidMozcConverter : IKanjiConverter, ILearningConverter
             if (session != 0)
             {
                 // DELETE_SESSION does not submit the pending composition.
-                try { Call(2); } catch (Exception ex) { Diagnostics.Log.Warn($"Mozc試験セッションを破棄できませんでした: {ex.Message}"); }
+                try { Call(2); } catch (Exception ex) { Trace.TraceWarning($"Mozc試験セッションを破棄できませんでした: {ex.Message}"); }
             }
         }
     }
 
-    private static List<ConversionClause> ReadClauses(Proto output) => output.Message(5).Groups(2)
-        .Select(p => new ConversionClause(p.Text(6), p.Text(4))).ToList();
+    private static List<AndroidMozcClause> ReadClauses(Proto output) => output.Message(5).Groups(2)
+        .Select(p => new AndroidMozcClause(p.Text(6), p.Text(4))).ToList();
 
-    private static bool MatchesReading(IReadOnlyList<ConversionClause> clauses, string reading) =>
+    private static bool MatchesReading(IReadOnlyList<AndroidMozcClause> clauses, string reading) =>
         clauses.Count > 0 && SameReading(string.Concat(clauses.Select(c => c.Reading)), reading);
 
     // Only candidate lookup merges clauses; ordinary conversion retains Mozc's segmentation.
@@ -158,9 +159,9 @@ public sealed class AndroidMozcConverter : IKanjiConverter, ILearningConverter
         reading.Length > 0 && reading.All(c => FoldSymbol(c) is >= '!' and <= '~' && !char.IsLetterOrDigit(c)) && SameReading(text, reading)
             ? reading : text;
 
-    public void Learn(string? context, IReadOnlyList<ConversionClause> clauses) => TryLearn(context, clauses);
+    public void Learn(string? context, IReadOnlyList<AndroidMozcClause> clauses) => TryLearn(context, clauses);
 
-    internal bool TryLearn(string? context, IReadOnlyList<ConversionClause> clauses)
+    internal bool TryLearn(string? context, IReadOnlyList<AndroidMozcClause> clauses)
     {
         if (!CanLearn || clauses.Count == 0) return false;
         var reading = string.Concat(clauses.Select(c => c.Reading));
@@ -186,7 +187,7 @@ public sealed class AndroidMozcConverter : IKanjiConverter, ILearningConverter
                 var config = Call(6).Message(9);
                 if (config.Int(20) != 0 || config.Int(50) != 0)
                 {
-                    Diagnostics.Log.Info("Mozcの設定により、Google側の学習は停止しています。");
+                    Trace.TraceInformation("Mozcの設定により、Google側の学習は停止しています。");
                     return false;
                 }
                 session = Call(1, Proto.Blob(7, [])).Int(1);
@@ -214,18 +215,18 @@ public sealed class AndroidMozcConverter : IKanjiConverter, ILearningConverter
                 if (result.Message(4).Text(2) != expected) throw new InvalidOperationException("Google committed an unexpected candidate");
                 Call(8); // persist through the embedded Mozc engine
                 _candidates.Clear();
-                Diagnostics.Log.Info("Mozcに確定した変換を学習させました。");
+                Trace.TraceInformation("Mozcに確定した変換を学習させました。");
                 return true;
             }
             catch (Exception ex)
             {
-                Diagnostics.Log.Warn($"Mozcへの学習を完了できませんでした: {ex.Message}");
+                Trace.TraceWarning($"Mozcへの学習を完了できませんでした: {ex.Message}");
                 return false;
             }
             finally
             {
                 if (session != 0)
-                    try { Call(2); } catch (Exception ex) { Diagnostics.Log.Warn($"Mozc学習セッションを破棄できませんでした: {ex.Message}"); }
+                    try { Call(2); } catch (Exception ex) { Trace.TraceWarning($"Mozc学習セッションを破棄できませんでした: {ex.Message}"); }
             }
         }
     }

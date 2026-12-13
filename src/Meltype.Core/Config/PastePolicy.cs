@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 Konayukiw
+// Copyright (C) 2026 Meltype Contributors
 
 namespace Meltype.Config;
 
@@ -12,16 +12,17 @@ namespace Meltype.Config;
 /// 文字をキーとして送らない貼り付けなら原理的に起きない (参考: tdesktop#26643、WinCompose#512)。
 /// </summary>
 
-public static class PastePolicy
+internal static class PastePolicy
 {
-        public static bool IsQtWindowClass(string? className) =>
-        className is { Length: >= 3 } &&
-        className[0] == 'Q' && className[1] == 't' && className[2] is >= '0' and <= '9';
-        
-    public static bool ShouldPaste(Settings settings, string? processName, bool isQtApp)
+    public static bool IsQtWindowClass(string? className) =>
+    className is { Length: >= 3 } &&
+    className[0] == 'Q' && className[1] == 't' && className[2] is >= '0' and <= '9';
+
+    public static bool ShouldPaste(Settings settings, string? processName, bool isQtApp) => settings.CommitMethodFor(processName) switch
     {
-        if (settings.UsesNoPaste(processName)) return false;
-        if (settings.UsesPaste(processName)) return true;
-        return isQtApp;
-    }
+        CommitMethod.Paste => true,
+        CommitMethod.Keys => false,
+        CommitMethod.Auto => isQtApp,
+        var method => throw new InvalidOperationException($"不明な CommitMethod: {method}"),
+    };
 }

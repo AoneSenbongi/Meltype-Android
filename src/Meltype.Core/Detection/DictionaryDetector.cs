@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 Yukishiro
+// Copyright (C) 2026 Meltype Contributors
 
 namespace Meltype.Detection;
 
@@ -7,17 +7,12 @@ namespace Meltype.Detection;
 /// 日本語辞書 (ローマ字見出し) との前方一致。見出し語から綴りの揺れ
 /// (shi/si, tsu/tu, chi/ti, ん の n/nn …) を展開して登録するので、訓令式で打っても一致する。
 /// </summary>
-public sealed class DictionaryDetector
+internal sealed class DictionaryDetector
 {
-    public WordList Words { get; } = new();
+    public WordList Words { get; }
 
-    public DictionaryDetector(IEnumerable<string> canonicalWords, RomajiDetector romaji)
-    {
-        foreach (var word in canonicalWords)
-        {
-            foreach (var variant in romaji.SpellingVariants(word)) Words.Add(variant);
-        }
-    }
+    public DictionaryDetector(IEnumerable<string> canonicalWords, RomajiDetector romaji) =>
+        Words = new(canonicalWords.SelectMany(word => romaji.SpellingVariants(word)));
 
     public bool IsPrefix(string letters) => Words.HasPrefix(letters);
 

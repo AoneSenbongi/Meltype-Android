@@ -92,14 +92,20 @@ public sealed class ClipboardSuggestion(long lastTimestamp = 0)
 {
     public long LastTimestamp { get; private set; } = lastTimestamp;
     public string? Text { get; private set; }
-    public void Open(long timestamp, string? text)
+    public bool HasImage { get; private set; }
+    public void Open(long timestamp, string? text, bool hasImage = false)
     {
-        if (timestamp <= 0 || string.IsNullOrWhiteSpace(text)) { Text = null; return; }
+        if (timestamp <= 0 || string.IsNullOrWhiteSpace(text) && !hasImage) { Dismiss(); return; }
         if (timestamp == LastTimestamp) return;
         Text = text;
+        HasImage = hasImage;
         LastTimestamp = timestamp;
     }
-    public void Dismiss() => Text = null;
+    public void Dismiss()
+    {
+        Text = null;
+        HasImage = false;
+    }
 }
 
 public static class ClipboardInputPolicy

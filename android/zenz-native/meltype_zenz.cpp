@@ -162,9 +162,9 @@ int meltype_zenz_score(void * handle, const char * prompt, const char * const * 
     } catch (...) { return -3; }
 }
 
-int meltype_zenz_score_many(void * handle, const char * prompt, const char * completions,
-        double * scores, int count, int timeout_ms) {
-    if (!handle || !prompt || !*prompt || !completions || !scores || count < 1 || count > 64 || timeout_ms <= 0) return -1;
+static int score_many(void * handle, const char * prompt, const char * completions,
+        double * scores, int count, int timeout_ms, bool prose) {
+    if (!handle || !prompt || (!prose && !*prompt) || !completions || !scores || count < 1 || count > 64 || timeout_ms <= 0) return -1;
     if (std::strlen(prompt) > 2048 || std::strlen(completions) > 32768) return -2;
     auto * engine = static_cast<Engine *>(handle);
     std::lock_guard<std::mutex> lock(engine->gate);
@@ -173,13 +173,22 @@ int meltype_zenz_score_many(void * handle, const char * prompt, const char * com
     try {
         auto * vocab = llama_model_get_vocab(engine->model);
         auto tokenize = [&](const std::string & text, bool special) {
-            int n = -llama_tokenize(vocab,text.data(),(int)text.size(),nullptr,0,special,true);
+            int n = -llama_tokenize(vocab,text.data(),(int)text.size(),nullptr,0,special,!prose);
             if (n <= 0 || n > 384) return std::vector<llama_token>{};
             std::vector<llama_token> tokens(n);
-            if (llama_tokenize(vocab,text.data(),(int)text.size(),tokens.data(),n,special,true) != n) tokens.clear();
+            if (llama_tokenize(vocab,text.data(),(int)text.size(),tokens.data(),n,special,!prose) != n) tokens.clear();
             return tokens;
         };
-        auto prefix = tokenize(prompt,true);
+        auto prefix = tokenize(prompt,!prose);
+        if (prose) {
+            auto bos = llama_vocab_bos(vocab);
+            // b4846 clears BOS for UGM with add_bos_token=false. The pinned model
+            // still defines <s> at token 1 and PROSE requires it explicitly.
+            if (bos < 0 && llama_vocab_n_tokens(vocab) > 1 &&
+                std::strcmp(llama_vocab_get_text(vocab, 1), "<s>") == 0) bos = 1;
+            if (bos < 0) return -2;
+            prefix.insert(prefix.begin(), bos);
+        }
         if (prefix.empty()) return -2;
         std::vector<std::vector<llama_token>> endings;
         std::string joined(completions);
@@ -188,7 +197,7 @@ int meltype_zenz_score_many(void * handle, const char * prompt, const char * com
             auto end = joined.find('\n',start);
             auto tokens = tokenize(joined.substr(start,end == std::string::npos ? end : end-start),false);
             if (tokens.empty() || prefix.size()+tokens.size()+1 > 512) return -2;
-            tokens.push_back(llama_vocab_eos(vocab));
+            if (!prose) tokens.push_back(llama_vocab_eos(vocab));
             endings.push_back(std::move(tokens));
             if (end == std::string::npos) break;
             start = end+1;
@@ -252,7 +261,7 @@ int meltype_zenz_score_many(void * handle, const char * prompt, const char * com
                 }
             }
             branches.n_tokens=total;
-            if (abort_generation(engine) || llama_decode(ctx,branches) != 0) return -4;
+            if (abort_generation(engine) || (total > 0 && llama_decode(ctx,branches) != 0)) return -4;
             offset=0;
             for (int i=first; i<last; ++i) {
                 double score=log_probability(prefix_logits.data(),endings[order[i]][0]);
@@ -268,6 +277,17 @@ int meltype_zenz_score_many(void * handle, const char * prompt, const char * com
         }
         return 0;
     } catch (...) { return -3; }
+}
+
+
+int meltype_zenz_score_many(void * handle, const char * prompt, const char * completions,
+        double * scores, int count, int timeout_ms) {
+    return score_many(handle, prompt, completions, scores, count, timeout_ms, false);
+}
+
+int meltype_nazuna_score(void * handle, const char * prompt, const char * completions,
+        double * scores, int count, int timeout_ms) {
+    return score_many(handle, prompt, completions, scores, count, timeout_ms, true);
 }
 
 void meltype_zenz_cancel(void * handle) {

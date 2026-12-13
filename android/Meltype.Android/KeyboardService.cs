@@ -15,6 +15,7 @@ using Resource = Meltype.Android.Resource;
 using Meltype.AndroidCore;
 using Meltype.Composition;
 using Meltype.Config;
+using Meltype.Ime;
 
 namespace Meltype.Mobile;
 
@@ -63,6 +64,7 @@ public sealed partial class KeyboardService : InputMethodService
     private Button? _settingsButton;
     private bool _clipboardAllowed;
     private ClipboardSuggestion _clipboardSuggestion = new();
+    private ClipboardImage? _clipboardImage;
     private ISharedPreferences? _clipboardOfferPreferences;
     private readonly ClipboardHistory _clipboardHistory = new();
     private LinearLayout? _keyRows;
@@ -127,15 +129,17 @@ public sealed partial class KeyboardService : InputMethodService
         {
             try
             {
-                var mozc = MozcJniBridge.Create(this);
+                var mozcTransport = MozcJniBridge.CreateTransport(this);
                 var prediction = NextKeyPrediction.BuiltIn();
                 _activePreferences = _preferences!.Current;
-                var godan = _godanEnabled;
-                mozc.LearningEnabled = () => !godan && _preferences.Current.LearningEnabled;
-                var kana12 = _layoutMode == Kana12Layout;
-                _session = new AndroidInputSession(mozc, mozc.Candidates, Output, () => _activePreferences, learningAllowed: !godan, enableTypoCorrection: !godan, godanInput: godan, reviewAtTypingPause: !godan,
-                    userDictionary: new AndroidUserDictionary(Path.Combine(FilesDir!.AbsolutePath, "user-dictionary.json")), personalTypos: godan ? null : LoadPersonalTypos(), clipboard: ReadClipboardCandidate,
-                    surrounding: () => (_contextBefore, _contextAfter), stateDirectory: FilesDir!.AbsolutePath, kana12Input: kana12);
+                _session = new AndroidInputSession(FilesDir!.AbsolutePath, mozcTransport, OutputCore, CoreField,
+                    action => { _worker?.Post(action); }, ReadClipboardCandidate,
+                    zenz: LocalZenz.Available(this) ? LocalZenz.Create(this) : null,
+                    zenzAllowed: () => _readOnlyFeaturesAllowed && !_restricted,
+                    zenzDiagnostic: status => global::Android.Util.Log.Info("MeltypeZenz", status),
+                    nazuna: LocalZenz.NazunaAvailable(this) ? LocalZenz.CreateNazuna(this) : null);
+                _session.SetPreferences(_activePreferences);
+                _session.SetQwerty(!_godanEnabled);
                 _main.Post(() => { _nextKeyPrediction = prediction; _ready = true; Status(); });
             }
             catch (Exception) { _main.Post(() => Toast.MakeText(this, "変換エンジンを起動できません。入力方法を切り替えてください。", ToastLength.Long)!.Show()); }
@@ -230,10 +234,10 @@ public sealed partial class KeyboardService : InputMethodService
         settings.Click += (_, _) => { _settingsOpen = !_settingsOpen; BuildKeyRows(); Status(); };
         candidateRow.AddView(settings, new LinearLayout.LayoutParams(Dp(44), Dp(42)));
         // zenzが適用した直前の変換の評価ボタン。適用済みの変換が表示されている間だけ出る。
-        var zenzReject = new Button(this) { Text = "×", TextSize = 20, ContentDescription = "zenzの直前の変換を元に戻して評価する" };
+        var zenzReject = new Button(this) { Text = "×", TextSize = 20, ContentDescription = "端末内AIの補正を元に戻す" };
         _zenzReject = zenzReject;
         MobileStyle.KeyboardKey(zenzReject, function: true);
-        zenzReject.Click += (_, _) => Queue(() => _session?.RejectZenzConversion());
+        zenzReject.Click += (_, _) => Queue(() => _session?.RejectAiCorrection());
         zenzReject.Visibility = ViewStates.Gone;
         candidateRow.AddView(zenzReject, new LinearLayout.LayoutParams(Dp(44), Dp(42)));
         candidateRow.AddView(scroll, new LinearLayout.LayoutParams(0, Dp(42), 1));
@@ -577,7 +581,7 @@ public sealed partial class KeyboardService : InputMethodService
     private void InputGodan(GodanKey key, GodanDirection direction)
     {
         if (key.Action(direction) is not { } action) return;
-        _clipboardSuggestion.Dismiss();
+        DismissClipboardSuggestion();
         var shift = _shiftState.Active;
         var input = shift ? action.Input.ToUpperInvariant() : action.Input;
         _shiftState.Consume();
@@ -611,7 +615,7 @@ public sealed partial class KeyboardService : InputMethodService
     private void InputKana12(GodanKey key, GodanDirection direction)
     {
         if (key.Action(direction) is not { } action) return;
-        _clipboardSuggestion.Dismiss();
+        DismissClipboardSuggestion();
         var shift = _shiftState.Active;
         _shiftState.Consume();
         if (_restricted)
@@ -691,7 +695,7 @@ public sealed partial class KeyboardService : InputMethodService
         if (_changingTheme && restarting) return;
         _consumedKeys.Clear();
         _english = false;
-        if (!restarting) _clipboardSuggestion.Dismiss();
+        if (!restarting) DismissClipboardSuggestion();
         _predictionPrefix = "";
         if (_clipboardOpen) BuildKeyRows();
         CancelTouches();
@@ -709,7 +713,6 @@ public sealed partial class KeyboardService : InputMethodService
         _restricted = inputClass is InputTypes.ClassNumber or InputTypes.ClassPhone or InputTypes.ClassDatetime ||
             variation is InputTypes.TextVariationPassword or InputTypes.TextVariationVisiblePassword or InputTypes.TextVariationWebPassword;
         var godan = _godanEnabled;
-        var allowLearning = !godan && !_restricted && ((int)(attribute?.ImeOptions ?? 0) & 0x1000000) == 0;
         var readOnlyFeaturesAllowed = _readOnlyFeaturesAllowed = InputPersonalizationPolicy.Allows((int)type, (int)(attribute?.ImeOptions ?? 0));
         var personalCandidatesAllowed = _adaptiveAllowed = !godan && readOnlyFeaturesAllowed;
         _candidates?.RemoveAllViews();
@@ -719,20 +722,11 @@ public sealed partial class KeyboardService : InputMethodService
         _worker?.Post(() =>
         {
             _activePreferences = _preferences!.Current;
-            _session?.Reset();
-            // Fixed policy per editor: an asynchronous learn operation cannot inherit another field's policy.
-            var mozc = MozcJniBridge.Create(this, learning: allowLearning);
-            mozc.LearningEnabled = () => allowLearning && _preferences!.Current.LearningEnabled;
-            _session = new AndroidInputSession(mozc, mozc.Candidates, Output, () => _activePreferences, allowLearning,
-                new AndroidUserDictionary(Path.Combine(FilesDir!.AbsolutePath, "user-dictionary.json")),
-                personalCandidatesAllowed ? LoadPersonalTypos() : null, clipboard: ReadClipboardCandidate,
-                surrounding: () => (_contextBefore, _contextAfter), stateDirectory: FilesDir!.AbsolutePath,
-                contextEvaluator: godan ? null : ContextEvaluatorForEditor(allowLearning), coherentRomanReview: !godan,
-                reviewAtTypingPause: !godan, timing: TimingForEditor(allowLearning && personalCandidatesAllowed),
-                enableTypoCorrection: !godan, godanInput: godan, allowReadOnlyFeatures: readOnlyFeaturesAllowed,
-                godanEvaluator: godan ? ContextEvaluatorForEditor(readOnlyFeaturesAllowed) : null,
-                kana12Input: _layoutMode == Kana12Layout);
-            _session.SetEnglish(english);
+            _session?.RecreateHost();
+            _session?.SetSurrounding(_contextBefore, _contextAfter);
+            _session?.SetPreferences(_activePreferences);
+            _session?.SetQwerty(!godan);
+            _session?.SetEnglish(english);
         }); Status();
     }
     public override void OnStartInputView(EditorInfo? info, bool restarting)
@@ -854,7 +848,6 @@ public sealed partial class KeyboardService : InputMethodService
         ++_inputViewGeneration;
         _consumedKeys.Clear();_keyTextEditor=false;
         FinishInputComposition();
-        _worker?.Post(() => _zenzEvaluator?.ClearCaches());
         _candidates?.RemoveAllViews(); base.OnFinishInput();
         _candidateSignature = null;
     }
@@ -866,7 +859,7 @@ public sealed partial class KeyboardService : InputMethodService
             base.OnFinishInputView(finishingInput);
             return;
         }
-        if (finishingInput) _clipboardSuggestion.Dismiss();
+        if (finishingInput) DismissClipboardSuggestion();
         FinishInputComposition();
         if (_symbols || _clipboardOpen || _settingsOpen) { _symbols = false; _settingsOpen = false; BuildKeyRows(); }
         Status(); base.OnFinishInputView(finishingInput);
@@ -894,12 +887,11 @@ public sealed partial class KeyboardService : InputMethodService
             _worker?.Post(() => _session?.Reset()); _candidates?.RemoveAllViews();
             CancelTouches(); _candidateSignature = null;
             Status();
-            if (_hide != null) _hide.Visibility = ViewStates.Visible;
-            if (_clipboardButton != null) _clipboardButton.Visibility = _clipboardAllowed ? ViewStates.Visible : ViewStates.Gone;
         }
         else if (_preeditActive && candidatesStart >= 0 &&
             newSelStart >= candidatesStart && newSelEnd <= candidatesEnd &&
-            (newSelStart != candidatesEnd || newSelEnd != candidatesEnd))
+            (newSelStart != candidatesEnd - (_shownView?.CaretBack ?? 0) ||
+                newSelEnd != candidatesEnd - (_shownView?.CaretBack ?? 0)))
         {
             var offset = Math.Min(newSelStart, newSelEnd) - candidatesStart;
             Queue(() => _session?.SelectPosition(offset));
@@ -910,27 +902,35 @@ public sealed partial class KeyboardService : InputMethodService
     {
         var touch = _pendingLetterTouch?.Original.Letter == c ? _pendingLetterTouch : null;
         _pendingLetterTouch = null;
-        _clipboardSuggestion.Dismiss();
+        DismissClipboardSuggestion();
         _predictionPrefix = char.ToLowerInvariant(c) is >= 'a' and <= 'z'
             ? (_predictionPrefix + char.ToLowerInvariant(c))[^Math.Min(_predictionPrefix.Length + 1, 32)..] : "";
         if (_restricted) { CurrentInputConnection?.CommitText(c.ToString(), 1); return; }
-        Queue(() => _session?.Character(c, touch));
+        Queue(() =>
+        {
+            if (_session?.Character(c, touch) == false)
+                ReplayEditorAction(() => CurrentInputConnection?.CommitText(c.ToString(), 1));
+        });
     }
     private void InputSpace()
         =>InputSpace(_shiftState.Active);
     private void InputSpace(bool shifted)
     {
-        _clipboardSuggestion.Dismiss();
+        DismissClipboardSuggestion();
         _predictionPrefix = "";
         var p = _preferences!.Current;
         var wide = p.FullWidthSpaceByDefault ? !shifted : shifted && !p.ShiftSpaceHalfWidth;
         if (_restricted) CurrentInputConnection?.CommitText(wide ? "　" : " ", 1);
-        else Queue(() => _session?.SpaceKey(shifted));
+        else Queue(() =>
+        {
+            if (_session?.SpaceKey(shifted) == false)
+                ReplayEditorAction(() => CurrentInputConnection?.CommitText(wide ? "　" : " ", 1));
+        });
     }
 
     private void Undo()
     {
-        _clipboardSuggestion.Dismiss();
+        DismissClipboardSuggestion();
         if (_restricted) return;
         if (_shownView != null) { Special(0x1B); return; }
         var editor = CurrentInputConnection;
@@ -949,7 +949,7 @@ public sealed partial class KeyboardService : InputMethodService
     }
     private void Special(int key,bool shift)
     {
-        _clipboardSuggestion.Dismiss();
+        DismissClipboardSuggestion();
         _predictionPrefix = key == 0x08 && _predictionPrefix.Length > 0 ? _predictionPrefix[..^1] : "";
         if (_restricted)
         {
@@ -959,7 +959,17 @@ public sealed partial class KeyboardService : InputMethodService
             return;
         }
         if (key == 0x0D && _choosingBrackets && _symbols) { _symbols = false; BuildKeyRows(); Status(); }
-        Queue(() => _session?.Key(key, shift: shift));
+        Queue(() =>
+        {
+            if (_session?.Key(key, shift: shift) != false) return;
+            switch (key)
+            {
+                case 0x08: ReplayEditorAction(() => DeleteBackward(CurrentInputConnection, 1)); break;
+                case 0x0D: ReplayEditorAction(Enter); break;
+                case 0x25: ReplayEditorAction(() => MoveCursor(Keycode.DpadLeft)); break;
+                case 0x27: ReplayEditorAction(() => MoveCursor(Keycode.DpadRight)); break;
+            }
+        });
     }
 
     private static void DeleteBackward(IInputConnection? editor, int count)
@@ -981,7 +991,15 @@ public sealed partial class KeyboardService : InputMethodService
         var displayedText = _shownView?.Text;
         var displayedRaw = _shownRawInput;
         var contextBefore = _readOnlyFeaturesAllowed && !_restricted ? CurrentInputConnection?.GetTextBeforeCursor(128, (GetTextFlags)0) : null;
+        // Androidのキャレット前には未確定文字も含まれる。Coreには確定済みの文脈を渡す。
         var contextAfter = _readOnlyFeaturesAllowed && !_restricted ? CurrentInputConnection?.GetTextAfterCursor(64, (GetTextFlags)0) : null;
+        if (_preeditActive && displayedText is not null)
+        {
+            var back = Math.Clamp(_shownView?.CaretBack ?? 0, 0, displayedText.Length);
+            contextBefore = AndroidInputSession.ContextBeforeComposition(contextBefore, displayedText[..^back]);
+            if (back > 0 && contextAfter?.StartsWith(displayedText[^back..], StringComparison.Ordinal) == true)
+                contextAfter = contextAfter[back..];
+        }
         var generation = Volatile.Read(ref _generation);
         var preferences = _preferences!.Current;
         _worker!.Post(() =>
@@ -990,6 +1008,7 @@ public sealed partial class KeyboardService : InputMethodService
             _jobGeneration = generation;
             _jobInputRevision = inputRevision;
             _activePreferences = preferences;
+            _session?.SetPreferences(preferences);
             _contextBefore = contextBefore; _contextAfter = contextAfter;
             _session?.SetInputEvent(inputTime, displayedText, displayedRaw);
             _editorUpdates = [];
@@ -1017,18 +1036,89 @@ public sealed partial class KeyboardService : InputMethodService
             }
         });
     }
-    private Action<TypingTimingEvent>? TimingForEditor(bool allowed)
-    {
-#if TYPING_TIMING_DIAGNOSTICS
-        if (allowed && _preferences?.Current.LearningEnabled == true && _typingTiming is { } timing)
-            return value => { if (_preferences?.Current.LearningEnabled == true) timing.Record(value); };
-#endif
-        return null;
-    }
     private void PostEditorUpdate(Action update)
     {
         if (_editorUpdates is { } updates) updates.Add(update);
         else _main!.Post(update);
+    }
+    private void ReplayEditorAction(Action action)
+    {
+        var generation = _jobGeneration;
+        PostEditorUpdate(() =>
+        {
+            if (generation == Volatile.Read(ref _generation)) action();
+        });
+    }
+    private ImeField CoreField()
+    {
+        var inputType = (int)(CurrentInputEditorInfo?.InputType ?? InputTypes.Null);
+        var inputClass = inputType & (int)InputTypes.MaskClass;
+        var variation = inputType & (int)InputTypes.MaskVariation;
+        var traits = new List<ImeTrait>();
+        if (variation is (int)InputTypes.TextVariationPassword or (int)InputTypes.TextVariationVisiblePassword or (int)InputTypes.TextVariationWebPassword)
+            traits.Add(ImeTrait.Password);
+        else if (variation == (int)InputTypes.TextVariationEmailAddress) traits.Add(ImeTrait.Email);
+        else if (inputClass is (int)InputTypes.ClassNumber or (int)InputTypes.ClassPhone or (int)InputTypes.ClassDatetime) traits.Add(ImeTrait.Numeric);
+        if (_godanEnabled || !_activePreferences.LearningEnabled || !_readOnlyFeaturesAllowed) traits.Add(ImeTrait.Private);
+        return new ImeField
+        {
+            Before = _contextBefore,
+            After = _contextAfter,
+            Composing = _preeditActive,
+            ShowTypingCandidates = _activePreferences.ShowCandidatesWhileTyping,
+            App = CurrentInputEditorInfo?.PackageName,
+            Traits = traits,
+            CanRemove = true,
+        };
+    }
+    private void OutputCore(IReadOnlyList<TextEdit> commits, CompositionView? view)
+    {
+        var generation = _jobGeneration;
+        var inputRevision = _jobInputRevision;
+        var raw = _session?.RawInput;
+        var katakana = _session?.Katakana == true;
+        var choosingBrackets = _session?.ChoosingBrackets == true;
+        PostEditorUpdate(() =>
+        {
+            if (generation != Volatile.Read(ref _generation)) return;
+            // 次の打鍵がすでに待っていても、確定した文字は捨てない。
+            if (commits.Count == 0 && inputRevision != Volatile.Read(ref _inputRevision)) return;
+            var editor = CurrentInputConnection;
+            if (editor == null) return;
+            editor.BeginBatchEdit();
+            try
+            {
+                foreach (var edit in commits)
+                {
+                    var text = edit.Text;
+                    if (edit.DeleteBefore > 0 &&
+                        (editor.GetTextBeforeCursor(edit.DeleteBefore, (GetTextFlags)0) != edit.Expect ||
+                            !editor.DeleteSurroundingText(edit.DeleteBefore, 0)))
+                        text = edit.Current ?? edit.Text;
+                    editor.CommitText(text, 1);
+                    RepositionEditorCaret(editor, edit.CaretBack);
+                }
+                if (view is { } composing)
+                {
+                    editor.SetComposingText(composing.Text, 1);
+                    _preeditActive = true;
+                    _shownRawInput = raw;
+                    RepositionEditorCaret(editor, composing.CaretBack);
+                }
+                else if (_preeditActive)
+                {
+                    editor.SetComposingText("", 1);
+                    editor.FinishComposingText();
+                    _preeditActive = false;
+                    _shownRawInput = null;
+                }
+                _shownView = view;
+                _shownKatakana = katakana;
+                _choosingBrackets = choosingBrackets;
+            }
+            finally { editor.EndBatchEdit(); }
+            Status();
+        });
     }
     private void Output(int operation, string text, CompositionView? view)
     {
@@ -1080,38 +1170,38 @@ public sealed partial class KeyboardService : InputMethodService
             _shownView = view; _shownKatakana = katakana; _choosingBrackets = choosingBrackets;
             if (_clipboardOpen && view is { Candidates.Count: > 0 }) BuildKeyRows();
             Status();
-            if (_hide != null) _hide.Visibility = view is { Candidates.Count: > 0 } ? ViewStates.Gone : ViewStates.Visible;
-            if (_clipboardButton != null) _clipboardButton.Visibility = !_clipboardAllowed || view is { Candidates.Count: > 0 } ? ViewStates.Gone : ViewStates.Visible;
         });
     }
     private void RenderCandidates()
     {
         var view = _shownView;
-        var suggestion = _clipboardAllowed && !_clipboardOpen &&
-            string.IsNullOrEmpty(view?.Text) && _clipboardHistory.Items.Contains(_clipboardSuggestion.Text ?? "")
-                ? _clipboardSuggestion.Text : null;
+        var showClipboard = _clipboardAllowed && !_clipboardOpen && string.IsNullOrEmpty(view?.Text);
+        var suggestion = showClipboard && _clipboardHistory.Items.Contains(_clipboardSuggestion.Text ?? "")
+            ? _clipboardSuggestion.Text : null;
+        var image = showClipboard && _clipboardSuggestion.HasImage ? _clipboardImage : null;
         var signature = view is { Candidates.Count: > 0 }
                 ? "c:" + string.Join('\0', view.Candidates) + "\u0001" + view.SelectedIndex
                 : "p:" + suggestion;
-        signature += "\u0002" + view?.Typed + "\u0003" + string.Join('\0', view?.Predictions ?? []);
+        signature += "\u0002" + view?.Typed + "\u0003" + view?.TypingConversionStart + "\0" + string.Join('\0', view?.Predictions ?? []);
         // zenzの適用でTextだけが変わると、候補ボタンが古いviewを保持したままでタップが無視される。
-        signature += "\u0004" + view?.Text + "\u0005" + (_session?.LastZenzConversion is not null);
+        signature += "\u0004" + view?.Text + "\u0005" + view?.SelectedClause + "\u0006" + view?.Converting
+            + "\u0007" + (_session?.LastAiCorrection is not null)
+            + "\u0008" + (image is null ? "" : _clipboardSuggestion.LastTimestamp.ToString());
         if (_candidateSignature == signature) return;
         _candidateSignature = signature;
         _candidates?.RemoveAllViews();
         if (!string.IsNullOrEmpty(view?.Typed) && _candidates != null)
         {
-            var typed = new TextView(this) { Text = view.Typed, TextSize = 13, ContentDescription = "入力したローマ字" };
+            var typed = new TextView(this) { Text = view.Typed, TextSize = 13, ContentDescription = view.Typed };
             typed.SetTextColor(MobileStyle.Muted); typed.Gravity = GravityFlags.Center;
             typed.SetPadding(Dp(8), 0, Dp(8), 0); _candidates.AddView(typed, new LinearLayout.LayoutParams(-2, Dp(42)));
         }
         if (view is { Candidates.Count: > 0 } && _candidates != null)
             for (var i = 0; i < view.Candidates.Count; i++)
             {
-                var index = i; var button = new Button(this) { Text = view.Candidates[index], ContentDescription = "候補 " + index };
+                var index = i;
                 var candidateText = view.Candidates[index];
-                MobileStyle.KeyboardKey(button); button.TextSize = 17;
-                button.SetPadding(Dp(12), 0, Dp(12), 0);
+                var button = CreateCandidateButton(candidateText, "候補 " + index);
                 button.SetTypeface(null, index == view.SelectedIndex ? TypefaceStyle.Bold : TypefaceStyle.Normal);
                 button.Click += (_, _) =>
                 {
@@ -1122,13 +1212,25 @@ public sealed partial class KeyboardService : InputMethodService
         if (view is { Predictions.Count: > 0 } && _candidates != null)
             for (var i = 0; i < view.Predictions.Count; i++)
             {
-                var index = i;
-                var predicted = new Button(this) { Text = view.Predictions[index], TextSize = 17, ContentDescription = "予測候補 " + i };
-                MobileStyle.KeyboardKey(predicted);
-                predicted.Click += (_,_) => Queue(() => _session?.SelectPrediction(index));
-                predicted.LongClick += (_,e) => { Queue(() => _session?.ForgetPrediction(index)); e.Handled = true; };
+                // Coreの候補番号は維持し、文節の変換候補を先に表示する。
+                var start = view.TypingConversionStart;
+                var index = start < 0 ? i : (start + i) % view.Predictions.Count;
+                var converting = start >= 0 && index >= start;
+                var candidateText = view.Predictions[index];
+                var predicted = CreateCandidateButton(candidateText, (converting ? "候補 " : "予測候補 ") + i);
+                if (converting)
+                    predicted.SetTypeface(null, index == start ? TypefaceStyle.Bold : TypefaceStyle.Normal);
+                predicted.Click += (_,_) =>
+                {
+                    if (converting) { _shiftState.Consume(); Status(); }
+                    Queue(() => _session?.SelectPrediction(index, candidateText, view.Text));
+                };
+                if (!converting)
+                    predicted.LongClick += (_,e) => { Queue(() => _session?.ForgetPrediction(index, candidateText, view.Text)); e.Handled = true; };
                 _candidates.AddView(predicted, new LinearLayout.LayoutParams(-2, Dp(42)));
             }
+        if (image != null && _candidates != null)
+            _candidates.AddView(CreateClipboardImageButton(image), new LinearLayout.LayoutParams(Dp(72), Dp(42)));
         if (suggestion != null && _candidates != null)
         {
             var generation = Volatile.Read(ref _generation);
@@ -1145,6 +1247,17 @@ public sealed partial class KeyboardService : InputMethodService
             };
             _candidates.AddView(button, new LinearLayout.LayoutParams(-2, Dp(42)));
         }
+    }
+    private Button CreateCandidateButton(string text, string description)
+    {
+        var button = new Button(this) { Text = text, TextSize = 17, ContentDescription = description };
+        MobileStyle.KeyboardKey(button);
+        button.SetSingleLine(true);
+        var length = new System.Globalization.StringInfo(text).LengthInTextElements;
+        var padding = Dp(Math.Clamp(18 - 2 * length, 6, 16));
+        button.SetMinimumWidth(Dp(48));
+        button.SetPadding(padding, 0, padding, 0);
+        return button;
     }
     private void ShowCharacterModes()
     {
@@ -1187,12 +1300,18 @@ public sealed partial class KeyboardService : InputMethodService
         if(symbol is "()" or "「」") BeginBrackets(symbol);
         else Input(symbol[0]);
     }
+    private void DismissClipboardSuggestion()
+    {
+        _clipboardSuggestion.Dismiss();
+        _clipboardImage = null;
+    }
+
     private void RefreshClipboardSuggestion(bool offer = false)
     {
-        if (!offer) _clipboardSuggestion.Dismiss();
+        if (!offer) DismissClipboardSuggestion();
         var manager = (global::Android.Content.ClipboardManager?)GetSystemService(ClipboardService);
         var clip = manager?.PrimaryClip;
-        if (clip?.Description is not { } description) { _clipboardSuggestion.Dismiss(); return; }
+        if (clip?.Description is not { } description) { DismissClipboardSuggestion(); return; }
         var timestamp = description.Timestamp;
         var eligible = _clipboardAllowed &&
             description.Extras?.GetBoolean("android.content.extra.IS_SENSITIVE", false) != true;
@@ -1209,7 +1328,10 @@ public sealed partial class KeyboardService : InputMethodService
         }
         if (offer)
         {
-            _clipboardSuggestion.Open(timestamp, suggestion);
+            var image = eligible ? ClipboardImage.From(clip) : null;
+            _clipboardImage = image?.IsAcceptedBy(CurrentInputEditorInfo) == true ? image : null;
+            _clipboardSuggestion.Open(timestamp, suggestion, hasImage: _clipboardImage != null);
+            if (!_clipboardSuggestion.HasImage) _clipboardImage = null;
             _clipboardOfferPreferences?.Edit()?.PutLong("last-copy", _clipboardSuggestion.LastTimestamp)?.Apply();
         }
     }
@@ -1231,6 +1353,14 @@ public sealed partial class KeyboardService : InputMethodService
         if(_keyRows == null) return;
         while(_keyRows.ChildCount>1) _keyRows.RemoveViewAt(1);
         var scroll = new ScrollView(this); var list = new LinearLayout(this) { Orientation = Orientation.Vertical }; scroll.AddView(list);
+        var manager = (global::Android.Content.ClipboardManager?)GetSystemService(ClipboardService);
+        if (ClipboardImage.From(manager?.PrimaryClip) is { } image)
+        {
+            if (image.IsAcceptedBy(CurrentInputEditorInfo))
+                list.AddView(CreateClipboardImageButton(image), new LinearLayout.LayoutParams(Dp(128), Dp(88)));
+            else
+                list.AddView(new TextView(this) { Text = "この入力欄は写真の貼り付けに対応していません", TextSize = 15 });
+        }
         foreach(var text in _clipboardHistory.Items)
         {
             var button = new Button(this) { Text = text, TextSize = 15, ContentDescription = "クリップボード項目" };
@@ -1240,9 +1370,94 @@ public sealed partial class KeyboardService : InputMethodService
         if(list.ChildCount==0) list.AddView(new TextView(this) { Text = "コピーしたテキストはありません。", TextSize = 15 });
         _keyRows.AddView(scroll,new LinearLayout.LayoutParams(-1,Dp(174)));
     }
+    private ImageButton CreateClipboardImageButton(ClipboardImage image)
+    {
+        var background = new GradientDrawable();
+        background.SetColor(MobileStyle.KeyBackground);
+        background.SetStroke(1, MobileStyle.KeyStroke);
+        var button = new ImageButton(this)
+        {
+            Background = background,
+            ContentDescription = "コピーした写真を貼り付け",
+        };
+        button.SetPadding(Dp(4), Dp(4), Dp(4), Dp(4));
+        button.SetScaleType(ImageView.ScaleType.FitCenter);
+        button.SetImageResource(global::Android.Resource.Drawable.IcMenuGallery);
+        var generation = Volatile.Read(ref _generation);
+        button.Click += (_, _) =>
+        {
+            if (generation != Volatile.Read(ref _generation)) return;
+            _ = PasteClipboardImage(image);
+        };
+        _ = LoadClipboardImagePreview(button, image, generation);
+        return button;
+    }
+
+    private async Task LoadClipboardImagePreview(ImageButton button, ClipboardImage image, int generation)
+    {
+        Bitmap? thumbnail;
+        var size = Dp(128);
+        try { thumbnail = await Task.Run(() => image.Preview(this, size)); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or Java.Lang.SecurityException or Java.Lang.IllegalArgumentException or Java.IO.IOException)
+        {
+            return;
+        }
+        if (thumbnail is null) return;
+        if (_main?.Post(() =>
+        {
+            if (generation == Volatile.Read(ref _generation) && button.Parent != null)
+                button.SetImageBitmap(thumbnail);
+            else
+                thumbnail.Dispose();
+        }) != true) thumbnail.Dispose();
+    }
+
+    private async Task PasteClipboardImage(ClipboardImage image)
+    {
+        var generation = Volatile.Read(ref _generation);
+        if (!_clipboardAllowed || CurrentInputEditorInfo is not { } editor || !image.IsAcceptedBy(editor)) return;
+        DismissClipboardSuggestion();
+        Status();
+        InputContentInfo? content;
+        try { content = await Task.Run(() => image.Prepare(this, editor)); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or Java.Lang.SecurityException or Java.Lang.IllegalArgumentException or Java.IO.IOException)
+        {
+            content = null;
+        }
+        _main?.Post(() =>
+        {
+            if (generation != Volatile.Read(ref _generation) || !_clipboardAllowed) return;
+            if (content is null)
+            {
+                Toast.MakeText(this, "写真を貼り付けられませんでした。", ToastLength.Short)?.Show();
+                return;
+            }
+            BuildKeyRows();
+            Status();
+            void CommitImage()
+            {
+                if (generation != Volatile.Read(ref _generation) || !_clipboardAllowed) return;
+                if (CurrentInputConnection?.CommitContent(content, InputContentFlags.GrantReadUriPermission, null) != true)
+                    Toast.MakeText(this, "この入力欄に写真を貼り付けられませんでした。", ToastLength.Short)?.Show();
+            }
+
+            // Coreの起動中は未確定入力がなく、写真は入力欄へ直接渡せる。
+            if (!_ready)
+            {
+                CommitImage();
+                return;
+            }
+            Queue(() =>
+            {
+                _session?.Commit();
+                PostEditorUpdate(CommitImage);
+            });
+        });
+    }
+
     private void PasteClipboard(string text)
     {
-        _clipboardSuggestion.Dismiss();
+        DismissClipboardSuggestion();
         if (!_clipboardHistory.Items.Contains(text)) { RenderClipboardItems(); return; }
         var generation = Volatile.Read(ref _generation);
         BuildKeyRows(); Status();
@@ -1272,6 +1487,16 @@ public sealed partial class KeyboardService : InputMethodService
         using var up = new global::Android.Views.KeyEvent(KeyEventActions.Up, code);
         editor.SendKeyEvent(down); editor.SendKeyEvent(up);
     }
+    private static void RepositionEditorCaret(IInputConnection editor, int back)
+    {
+        if (back <= 0) return;
+        var extracted = editor.GetExtractedText(new ExtractedTextRequest(), (GetTextFlags)0);
+        if (extracted is not null && extracted.SelectionEnd >= back)
+        {
+            var target = extracted.StartOffset + extracted.SelectionEnd - back;
+            editor.SetSelection(target, target);
+        }
+    }
     private void Enter() { if (!SendDefaultEditorAction(true)) CurrentInputConnection?.CommitText("\n", 1); }
     private void HideKeyboard()
     {
@@ -1298,22 +1523,25 @@ public sealed partial class KeyboardService : InputMethodService
     private void Status()
     {
         RenderCandidates();
+        var hasCandidates = _shownView is { Candidates.Count: > 0 } or { HasTypingConversionCandidates: true };
+        var toolbarVisibility = hasCandidates ? ViewStates.Gone : ViewStates.Visible;
+        if (_hide != null) _hide.Visibility = toolbarVisibility;
         if (_settingsButton != null)
         {
             _settingsButton.Text = _settingsOpen ? "↩" : "⚙";
             _settingsButton.ContentDescription = _settingsOpen ? "設定からキーボードに戻る" : "キーボードの簡易設定";
         }
-        if (_oneHandButton != null) _oneHandButton.Visibility = _shownView is { Candidates.Count: > 0 } ? ViewStates.Gone : ViewStates.Visible;
+        if (_oneHandButton != null) _oneHandButton.Visibility = toolbarVisibility;
         RefreshPunctuation();
         if (_clipboardButton != null)
         {
             _clipboardButton.Text = _clipboardOpen ? "×" : "▤";
             _clipboardButton.ContentDescription = _clipboardOpen ? "クリップボードを閉じる" : "クリップボードを開く";
             _clipboardButton.Enabled = _clipboardAllowed;
-            _clipboardButton.Visibility = !_clipboardAllowed || _shownView is { Candidates.Count: > 0 } ? ViewStates.Gone : ViewStates.Visible;
+            _clipboardButton.Visibility = _clipboardAllowed ? toolbarVisibility : ViewStates.Gone;
         }
         if (_zenzReject != null)
-            _zenzReject.Visibility = !_restricted && _session?.LastZenzConversion is not null
+            _zenzReject.Visibility = !_restricted && _session?.LastAiCorrection is not null
                 ? ViewStates.Visible : ViewStates.Gone;
         if (_mode != null)
         {
@@ -1355,11 +1583,10 @@ public sealed partial class KeyboardService : InputMethodService
 #if TYPING_TIMING_DIAGNOSTICS
         _typingTiming?.Dispose();
 #endif
-        Interlocked.Increment(ref _generation); _zenzEvaluator?.Dispose(); _zenzEvaluator = null; _thread?.QuitSafely(); base.OnDestroy();
+        Interlocked.Increment(ref _generation); _worker?.Post(() => _session?.Dispose()); _thread?.QuitSafely(); base.OnDestroy();
     }
 
-    private PersonalRomajiTypos? LoadPersonalTypos() =>
-        PersonalRomajiTypos.Load(Path.Combine(FilesDir!.AbsolutePath, "personal-romaji-typos.json"));
+    private void ScheduleZenzPoll() { }
     private void CancelTouches() { foreach (var touch in _touches) touch.Cancel(); foreach (var touch in _flickTouches) touch.Cancel(); _predictionPrefix = ""; _pendingLetterTouch = null; }
     private void CaptureLetterTouch(View source, MotionEvent e)
     {

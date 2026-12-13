@@ -9,7 +9,7 @@ internal static class MozcJniBridge
 {
     private static readonly object Gate = new();
     private static IntPtr _type, _eval;
-    public static AndroidMozcConverter Create(Context context, bool learning = true)
+    public static Func<byte[], byte[]> CreateTransport(Context context)
     {
         lock (Gate)
         {
@@ -37,20 +37,19 @@ internal static class MozcJniBridge
                 if (string.IsNullOrEmpty(dataVersion)) throw new InvalidOperationException("Mozc dictionary did not load");
             }
         }
-        return new AndroidMozcConverter(Evaluate, learning);
+        return Evaluate;
     }
-    private static byte[] Evaluate(byte[] input)
+    private static byte[] Evaluate(byte[] command)
     {
         lock (Gate)
         {
-            var bytes = JNIEnv.NewArray(AndroidMozcConverter.WrapInput(input));
+            var bytes = JNIEnv.NewArray(AndroidMozcWire.WrapInput(command));
             try
             {
                 var result = JNIEnv.CallStaticObjectMethod(_type, _eval, new[] { new JValue(bytes) });
                 try
                 {
-                    var command = JNIEnv.GetArray<byte>(result)!;
-                    return AndroidMozcConverter.ReadOutput(command);
+                    return AndroidMozcWire.ReadOutput(JNIEnv.GetArray<byte>(result)!);
                 }
                 finally { JNIEnv.DeleteLocalRef(result); }
             }

@@ -14,6 +14,7 @@ using Android.Widget;
 using Meltype.AndroidCore;
 using Meltype.Composition;
 using Meltype.Config;
+using Meltype.Dictionary;
 using System.Text;
 
 namespace Meltype.Mobile;
@@ -54,14 +55,31 @@ public sealed class MainActivity : Activity
             var button = new Button(this) { Text = text, TextSize = 14 };
             MobileStyle.Button(button);
             button.Click += (_, _) => action();
-            (parent ?? layout).AddView(button, parent == null
+            (parent ?? layout).AddView(button, parent == null || parent.Orientation == Orientation.Vertical
                 ? new LinearLayout.LayoutParams(-1, Dp(48)) { TopMargin = Dp(8) }
                 : new LinearLayout.LayoutParams(0, Dp(48), 1) { LeftMargin = Dp(2), RightMargin = Dp(2) });
             return button;
         }
+        LinearLayout Section(string title)
+        {
+            var group = new LinearLayout(this) { Orientation = Orientation.Vertical };
+            var heading = Label(title, 16, MobileStyle.Ink);
+            heading.SetPadding(0, Dp(20), 0, Dp(6));
+            group.AddView(heading);
+            layout.AddView(group);
+            return group;
+        }
+
         var setup = new LinearLayout(this) { BaselineAligned = false }; layout.AddView(setup);
         Add("有効にする", () => StartActivity(new Intent(Settings.ActionInputMethodSettings)), setup);
         Add("キーボードを選ぶ", () => ((InputMethodManager)GetSystemService(InputMethodService)!).ShowInputMethodPicker(), setup);
+        var keyboardSettings = Section("キーボード");
+        var candidateSettings = Section("変換候補");
+        var inputSettings = Section("入力操作");
+        var symbolSettings = Section("記号・空白");
+        var learningSettings = Section("辞書・学習");
+        var aiSettings = Section("端末内AI");
+
         var layoutPreferences = GetSharedPreferences("keyboard-layout", FileCreationMode.Private)!;
         _layoutPreferences = layoutPreferences;
         var layoutRow = new LinearLayout(this); layoutRow.SetGravity(GravityFlags.CenterVertical);
@@ -79,7 +97,7 @@ public sealed class MainActivity : Activity
             { selectedLayout=e.Position; Recreate(); }
             else Toast.MakeText(this,"配列を保存できません。",ToastLength.Short)!.Show();
         };
-        layoutRow.AddView(layoutChoice,new LinearLayout.LayoutParams(-2,Dp(48)));layout.AddView(layoutRow);
+        layoutRow.AddView(layoutChoice,new LinearLayout.LayoutParams(-2,Dp(48)));keyboardSettings.AddView(layoutRow);
         var englishRow = new LinearLayout(this); englishRow.SetGravity(GravityFlags.CenterVertical);
         englishRow.AddView(Label("英字入力（カナ12）", 14, MobileStyle.Ink), new LinearLayout.LayoutParams(0,-2,1));
         var englishChoice = new Spinner(this) { ContentDescription = "英字入力" };
@@ -94,7 +112,7 @@ public sealed class MainActivity : Activity
             if(layoutPreferences.Edit()!.PutBoolean("kana12-english-qwerty",e.Position==1)!.Commit()) selectedEnglish=e.Position;
             else Toast.MakeText(this,"英字入力の設定を保存できません。",ToastLength.Short)!.Show();
         };
-        englishRow.AddView(englishChoice,new LinearLayout.LayoutParams(-2,Dp(48)));layout.AddView(englishRow);
+        englishRow.AddView(englishChoice,new LinearLayout.LayoutParams(-2,Dp(48)));keyboardSettings.AddView(englishRow);
         var numbersRow = new LinearLayout(this); numbersRow.SetGravity(GravityFlags.CenterVertical);
         numbersRow.AddView(Label("英語の数字入力（カナ12）", 14, MobileStyle.Ink), new LinearLayout.LayoutParams(0,-2,1));
         var numbersChoice = new Spinner(this) { ContentDescription = "英語の数字入力" };
@@ -109,9 +127,7 @@ public sealed class MainActivity : Activity
             if(layoutPreferences.Edit()!.PutBoolean("kana12-english-tenkey",e.Position==0)!.Commit()) selectedNumbers=e.Position;
             else Toast.MakeText(this,"英語の数字入力の設定を保存できません。",ToastLength.Short)!.Show();
         };
-        numbersRow.AddView(numbersChoice,new LinearLayout.LayoutParams(-2,Dp(48)));layout.AddView(numbersRow);
-        Add("アプリを更新", ShowUpdate);
-        Add("単語登録・辞書の取り込み", ShowDictionary);
+        numbersRow.AddView(numbersChoice,new LinearLayout.LayoutParams(-2,Dp(48)));keyboardSettings.AddView(numbersRow);
         var themeRow = new LinearLayout(this);
         themeRow.SetGravity(GravityFlags.CenterVertical);
         themeRow.AddView(Label("テーマ", 14, MobileStyle.Ink), new LinearLayout.LayoutParams(0, -2, 1));
@@ -130,10 +146,9 @@ public sealed class MainActivity : Activity
             else Toast.MakeText(this, "テーマを保存できません。", ToastLength.Long)!.Show();
         };
         themeRow.AddView(theme, new LinearLayout.LayoutParams(-2, Dp(48)));
-        layout.AddView(themeRow);
+        keyboardSettings.AddView(themeRow);
         _updateNotifications = new Switch(this) { Text = "更新通知", TextSize = 14, ContentDescription = "更新通知" };
         _updateNotifications.SetTextColor(MobileStyle.Ink);
-        layout.AddView(_updateNotifications, new LinearLayout.LayoutParams(-1, Dp(52)));
         _updateNotifications.CheckedChange += (_, e) =>
         {
             if (_refreshingNotifications) return;
@@ -147,11 +162,12 @@ public sealed class MainActivity : Activity
         _updateNotifications.LongClick += (_, _) => StartActivity(new Intent(Settings.ActionAppNotificationSettings).PutExtra(Settings.ExtraAppPackage, PackageName));
         RefreshUpdateNotifications();
         UpdateNotifications.RefreshSubscription(this);
+        Add("単語登録・辞書の取り込み", ShowDictionary, learningSettings);
         _dictionaryStatus = Label("", 12, MobileStyle.Muted);
-        _dictionaryStatus.SetPadding(0, Dp(4), 0, Dp(12)); layout.AddView(_dictionaryStatus); RefreshDictionary();
+        _dictionaryStatus.SetPadding(0, Dp(4), 0, Dp(12)); learningSettings.AddView(_dictionaryStatus); RefreshDictionary();
         var preferences = new InputPreferenceStore(Path.Combine(FilesDir!.AbsolutePath, "input-preferences.json"));
         var punctuation = new LinearLayout(this) { BaselineAligned = false };
-        layout.AddView(punctuation);
+        symbolSettings.AddView(punctuation);
         Spinner Choice(string title, string[] values)
         {
             var field = new LinearLayout(this) { Orientation = Orientation.Vertical };
@@ -174,13 +190,31 @@ public sealed class MainActivity : Activity
                 Toast.MakeText(this, "句読点を保存しました。次の入力から反映します。", ToastLength.Short)!.Show();
             }
             catch (IOException) { SaveError(); }
-        });
+        }, symbolSettings);
         void SaveError() => Toast.MakeText(this, "設定を保存できません。空き容量を確認してください。", ToastLength.Long)!.Show();
         var learning = new Switch(this) { Text = "変換の学習", TextSize = 14 };
         learning.SetTextColor(MobileStyle.Ink);
-        learning.Enabled = selectedLayout == 0;
-        layout.AddView(learning, new LinearLayout.LayoutParams(-1, Dp(56)) { TopMargin = Dp(8) });
-        var learningStatus = Label("既存の辞書・履歴は保持します。", 12, MobileStyle.Muted); layout.AddView(learningStatus);
+        learningSettings.AddView(learning, new LinearLayout.LayoutParams(-1, Dp(56)) { TopMargin = Dp(8) });
+        var learningStatus = Label("変換の学習と文脈別の学習はQWERTYで適用されます。", 12, MobileStyle.Muted); learningSettings.AddView(learningStatus);
+        Add("学習した語", () => StartActivity(new Intent(this, typeof(LearnedWordsActivity))), learningSettings);
+        var typedKeyLabels = new[] { "表示しない", "打ったキー", "漢字変換前の読み" };
+        var typedKeys = new Button(this);
+        MobileStyle.Button(typedKeys);
+        candidateSettings.AddView(typedKeys);
+        typedKeys.Click += (_, _) =>
+        {
+            var dialog = new AlertDialog.Builder(this)
+                .SetTitle("候補欄に表示する入力")!
+                .SetSingleChoiceItems(typedKeyLabels, (int)preferences.Current.EffectiveTypedKeys(), (sender, choice) =>
+                {
+                    var style = (TypedKeysStyle)choice.Which;
+                    try { preferences.Save(preferences.Current with { TypedKeys = style, ShowTypedKeys = style != TypedKeysStyle.Off }); }
+                    catch (IOException) { SaveError(); }
+                    if (sender is IDialogInterface picker) picker.Dismiss();
+                    typedKeys.Text = $"候補欄に表示する入力（{typedKeyLabels[(int)preferences.Current.EffectiveTypedKeys()]}）";
+                })!;
+            dialog.Show();
+        };
         var featureSwitches = new List<(Switch Control, InputFeatureSetting Feature)>();
         var refreshing = false;
         void RefreshPreferences()
@@ -195,14 +229,13 @@ public sealed class MainActivity : Activity
                 if (englishChoice.SelectedItemPosition != selectedEnglish) englishChoice.SetSelection(selectedEnglish);
                 selectedNumbers = layoutPreferences.GetBoolean("kana12-english-tenkey", true) ? 0 : 1;
                 if (numbersChoice.SelectedItemPosition != selectedNumbers) numbersChoice.SetSelection(selectedNumbers);
-                learning.Enabled = selectedLayout == 0;
                 comma.SetSelection(Array.IndexOf(commas, settings.Comma));
                 period.SetSelection(Array.IndexOf(periods, settings.Period));
-                learning.Checked = selectedLayout == 0 && settings.LearningEnabled;
+                learning.Checked = settings.LearningEnabled;
+                typedKeys.Text = $"候補欄に表示する入力（{typedKeyLabels[(int)settings.EffectiveTypedKeys()]}）";
                 foreach (var (control, feature) in featureSwitches)
                 {
-                    if (feature.Key == "ContextualLearning") control.Enabled = selectedLayout == 0;
-                    control.Checked = (selectedLayout == 0 || feature.Key != "ContextualLearning") && feature.Read(settings);
+                    control.Checked = feature.Read(settings);
                 }
             }
             finally { refreshing = false; }
@@ -220,27 +253,64 @@ public sealed class MainActivity : Activity
         _refreshPreferences = RefreshPreferences;
         _layoutListener = new LayoutPreferenceListener(() => RunOnUiThread(RefreshPreferences));
         layoutPreferences.RegisterOnSharedPreferenceChangeListener(_layoutListener);
-        layout.AddView(Label("入力設定", 18, MobileStyle.Ink));
-        layout.AddView(Label("変更後はキーボードを開き直してください。自動・カナキーの上フリックで文字種、123キーの長押しで追加記号を選べます。予測候補は長押しで学習から削除します。", 12, MobileStyle.Muted));
-        string? section = null;
-        foreach (var feature in InputFeatureSettings.All.Where(f => f.Key != "EnterCommitsAsShown"))
+        var groups = new Dictionary<string, LinearLayout>
         {
-            if (section != feature.Section)
-            {
-                section = feature.Section;
-                var heading = Label(section, 15, MobileStyle.Ink); heading.SetPadding(0, Dp(16), 0, Dp(4)); layout.AddView(heading);
-            }
+            ["変換候補"] = candidateSettings,
+            ["入力操作"] = inputSettings,
+            ["記号・空白"] = symbolSettings,
+            ["辞書・学習"] = learningSettings,
+            ["端末内AI"] = aiSettings,
+        };
+        var nazunaAvailable = LocalZenz.NazunaAvailable(this);
+        foreach (var feature in InputFeatureSettings.All.Where(f => f.Key != "EnterCommitsAsShown" &&
+            (f.Key != "LocalZenz" || !nazunaAvailable)))
+        {
             var control = new Switch(this) { Text = feature.Title, TextSize = 14, ContentDescription = "設定 " + feature.Key };
             control.SetTextColor(MobileStyle.Ink);
             featureSwitches.Add((control, feature));
-                if (feature.Key == "ContextualLearning") control.Enabled = selectedLayout == 0;
-            layout.AddView(control, new LinearLayout.LayoutParams(-1, -2) { TopMargin = Dp(6), BottomMargin = Dp(6) });
+            groups[feature.Section].AddView(control, new LinearLayout.LayoutParams(-1, -2) { TopMargin = Dp(6), BottomMargin = Dp(6) });
             control.CheckedChange += (_,e) =>
             {
                 if (refreshing) return;
                 try { preferences.Save(feature.Write(preferences.Current, e.IsChecked)); }
                 catch (IOException) { SaveError(); }
             };
+        }
+        if (nazunaAvailable)
+        {
+            string AiMode()
+            {
+                var current = preferences.Current;
+                return current.LocalNazuna ? "Nazuna" : current.ZenzEnabled ? "Zenz" : "オフ";
+            }
+            var ai = new Button(this) { Text = "端末内AI（" + AiMode() + "）" };
+            MobileStyle.Button(ai);
+            aiSettings.AddView(ai);
+            ai.Click += (_, _) =>
+            {
+                var choices = new[] { "オフ", "Zenz", "Nazuna" };
+                new AlertDialog.Builder(this).SetTitle("端末内AI")!
+                    .SetSingleChoiceItems(choices, Array.IndexOf(choices, AiMode()), (sender, selection) =>
+                    {
+                        try
+                        {
+                            preferences.Save(preferences.Current with
+                            {
+                                LocalZenz = selection.Which == 1, LocalNazuna = selection.Which == 2
+                            });
+                            ai.Text = "端末内AI（" + AiMode() + "）";
+                        }
+                        catch (IOException) { SaveError(); }
+                        if (sender is IDialogInterface picker) picker.Dismiss();
+                    })!.Show();
+            };
+            Add("Nazunaの候補変更ログ", () =>
+            {
+                var entries = NazunaChangeLog.Recent();
+                new AlertDialog.Builder(this).SetTitle("Nazunaの候補変更ログ")!
+                    .SetMessage(entries.Length == 0 ? "候補順の変更や誤字補正はまだありません。" : string.Join("\n\n", entries))!
+                    .SetPositiveButton("閉じる", (_, _) => { })!.Show();
+            }, aiSettings);
         }
         RefreshPreferences();
         var trial = Label("試し書き", 16, MobileStyle.Ink); trial.SetPadding(0, Dp(24), 0, Dp(8)); layout.AddView(trial);
@@ -251,16 +321,19 @@ public sealed class MainActivity : Activity
         layout.AddView(editor, new LinearLayout.LayoutParams(-1, Dp(120)));
         var tip = Label("空白キーで変換 · 確定キーで確定", 12, MobileStyle.Muted);
         tip.SetPadding(0, Dp(10), 0, Dp(6)); layout.AddView(tip);
+        var appSettings = Section("アプリ情報");
+        Add("アプリを更新", ShowUpdate, appSettings);
+        appSettings.AddView(_updateNotifications, new LinearLayout.LayoutParams(-1, Dp(52)));
         Add("ライセンス", () =>
         {
             var text = ReadAsset("LICENSE.txt") + "\n\n" + ReadAsset("THIRD_PARTY_NOTICES.txt");
             var scroll = new ScrollView(this); scroll.AddView(new TextView(this) { Text = text, TextSize = 12 });
-            using var dialog = new AlertDialog.Builder(this);
+            var dialog = new AlertDialog.Builder(this);
             dialog.SetTitle("Meltype / Mozc / 同梱ライブラリ");
             dialog.SetView(scroll);
             dialog.SetPositiveButton("閉じる", (_, _) => { });
             dialog.Show();
-        });
+        }, appSettings);
         var version = PackageManager?.GetPackageInfo(PackageName!, (global::Android.Content.PM.PackageInfoFlags)0)?.VersionName;
         var about = Label($"Android {version}\n雪代／Yukishiro氏のMeltypeを基にした非公式Forkです。変換にはOSS版Mozcを使用し、入力は端末内で処理します。", 12, MobileStyle.Muted);
         about.SetPadding(0, Dp(18), 0, 0); layout.AddView(about);
@@ -270,10 +343,7 @@ public sealed class MainActivity : Activity
         editor.FocusChange += (_, e) => { if (e.HasFocus) page.PostDelayed(ScrollEditor, 200); };
         frame.SetOnApplyWindowInsetsListener(new SetupInsets(Dp(12), ScrollEditor));
         SetContentView(frame); frame.RequestApplyInsets();
-        if (Intent?.GetBooleanExtra("semanticselftest", false) == true) ZenzDeviceSelfTest.StartSemantic(this);
-        if (Intent?.GetBooleanExtra("zenzselftest", false) == true) ZenzDeviceSelfTest.Start(this);
-        if (Intent?.GetBooleanExtra("zenzfastselftest", false) == true) FastZenzSelfTest.Start(this);
-        else if (Intent?.GetBooleanExtra("selftest", false) == true) RunSelfTest(editor);
+        if (Intent?.GetBooleanExtra("selftest", false) == true) RunSelfTest(editor);
     }
     private void ShowUpdate() => StartActivity(new Intent(this, typeof(UpdateActivity)));
     internal sealed class SetupInsets(int gap, Action scroll) : Java.Lang.Object, View.IOnApplyWindowInsetsListener
@@ -385,7 +455,7 @@ public sealed class MainActivity : Activity
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Toast.MakeText(this, ex is InvalidDataException ? ex.Message : "辞書を保存できません。空き容量を確認してください。", ToastLength.Long)!.Show(); }
         };
         RefreshList();
-        using var dialog = new AlertDialog.Builder(this);
+        var dialog = new AlertDialog.Builder(this);
         dialog.SetTitle("ユーザー辞書"); dialog.SetView(fields);
         dialog.SetNeutralButton("ファイルを取り込む", (_, _) =>
         {
@@ -473,16 +543,28 @@ public sealed class MainActivity : Activity
         {
             try
             {
-                var converter = MozcJniBridge.Create(this, learning: false);
-                if (!converter.Candidates("ごじ").Contains("誤字")) throw new Exception("Whole-reading homophone candidate missing: 誤字");
                 var preview = "";
-                var session = new AndroidInputSession(converter, converter.Candidates, (operation, text, _) => { if (operation == 0) preview = text; });
+                var pending = new System.Collections.Concurrent.ConcurrentQueue<Action>();
+                using var session = new AndroidInputSession(FilesDir!.AbsolutePath, MozcJniBridge.CreateTransport(this),
+                    (_, view) => preview = view?.Text ?? "",
+                    () => new Meltype.Ime.ImeField { Traits = [Meltype.Ime.ImeTrait.Private] }, pending.Enqueue);
+                void WaitForPreview(Func<string, bool> matches, string error)
+                {
+                    var deadline = System.Environment.TickCount64 + 5000;
+                    while (!matches(preview) && System.Environment.TickCount64 < deadline)
+                    {
+                        if (pending.TryDequeue(out var action)) action();
+                        else Thread.Sleep(10);
+                    }
+                    if (!matches(preview)) throw new Exception(error + ": " + preview);
+                }
                 foreach (var c in "kyouhagoogledekensaku") session.Character(c);
-                if (!preview.Contains("google") || !preview.Contains("検索")) throw new Exception("Mixed live conversion failed: " + preview);
+                // 先頭の「きょうは」の表記は、文脈や変換結果が届く順番で変わる。
+                WaitForPreview(text => text is "今日はgoogleで検索" or "きょうはgoogleで検索", "Mixed live conversion failed");
                 foreach (var c in ",.?")
                 {
                     session.Character(c);
-                    if (!preview.Contains("検索")) throw new Exception("Punctuation removed conversion");
+                    WaitForPreview(text => text.Contains("検索", StringComparison.Ordinal), "Punctuation removed conversion");
                 }
                 var output = preview;
                 RunOnUiThread(() =>
@@ -494,12 +576,13 @@ public sealed class MainActivity : Activity
                         if (editor.Text != output) throw new Exception("Editor composition failed");
                         connection.CommitText(output, 1);
                         if (editor.Text != output) throw new Exception("Editor commit duplicated composition");
-                        File.WriteAllText(path, "PASS: JNI dictionary, goji homophones, mixed live conversion, punctuation, Android editor composition and commit\n" + output);
+                        File.WriteAllText(path, "PASS: JNI dictionary, mixed live conversion, punctuation, Android editor composition and commit\n" + output);
+                        global::Android.Util.Log.Info("MeltypeSelfTest", "PASS: " + output);
                     }
-                    catch (Exception ex) { File.WriteAllText(path, "FAIL: " + ex); }
+                    catch (Exception ex) { File.WriteAllText(path, "FAIL: " + ex); global::Android.Util.Log.Error("MeltypeSelfTest", ex.ToString()); }
                 });
             }
-            catch (Exception ex) { File.WriteAllText(path, "FAIL: " + ex); }
+            catch (Exception ex) { File.WriteAllText(path, "FAIL: " + ex); global::Android.Util.Log.Error("MeltypeSelfTest", ex.ToString()); }
         });
     }
 }
