@@ -14,6 +14,7 @@ internal enum ProtectedKind
     PosixPath,
     WindowsPath,
     EmojiShortcode,
+    ModelNumber,
 }
 
 /// <summary>

@@ -61,10 +61,23 @@ public static class GodanKeyboard
         [Symbols("7", "!", "?", "・", "…"), Symbols("8", "¥", "€", "£", "℃"), Symbols("9", "【】", "『』", "`", "°")],
         [Symbols(".", "。", "．", "、", "，"), Symbols("0", "〒", "→", "←", "↓"), Symbols(",", "（）", "｢｣", "〈〉", "《》")],
     ];
+    private static readonly Meltype.Detection.RomajiDetector Roman = new();
+
     public static (string Input, int ReplaceTail) ShortcutInput(string input, string raw)
     {
-        // Core 1.8.0 owns romaji parsing. Keep the x-prefixed small-kana spelling intact
-        // and let ImeHost resolve the sequence with the rest of the pending input.
+        if (input is not ("xa" or "xi" or "xu" or "xe" or "xo")) return (input, 0);
+        var fragment = Roman.AnalyzeFragment(raw.ToLowerInvariant());
+        if (!fragment.IsValid || fragment.Partial.Length == 0) return (input, 0);
+        var small = "x" + fragment.Partial + input[^1];
+        if ((fragment.Partial is "y" or "w") && Roman.AnalyzeFragment(small).IsValid)
+            return (small, fragment.Partial.Length);
+        if (fragment.Partial.StartsWith('x') && Roman.AnalyzeFragment(raw.ToLowerInvariant() + input[^1]).IsValid)
+            return (input[^1].ToString(), 0);
+        var continuation = fragment.Partial.EndsWith('y') ? input[^1].ToString() : "y" + input[^1];
+        if (Roman.AnalyzeFragment(raw.ToLowerInvariant() + continuation).IsValid) return (continuation, 0);
+        // kyi is not a spelling in the existing table: ki + xi keeps both sounds.
+        if (input == "xi" && !fragment.Partial.EndsWith('y') &&
+            Roman.AnalyzeFragment(raw.ToLowerInvariant() + "ixi").IsValid) return ("ixi", 0);
         return (input, 0);
     }
 

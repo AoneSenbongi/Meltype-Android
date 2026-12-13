@@ -167,7 +167,18 @@ public sealed class AndroidInputSession : IDisposable
             _preferences.LearningEnabled && !_field().Traits.Contains(ImeTrait.Private))
             _host.CorrectTouchInput(alternatives);
     }
-    public void GodanShortcut(string input) { foreach (var c in input) Character(c); }
+    public void GodanShortcut(string input) => GodanShortcut(input, shift: false);
+
+    private void GodanShortcut(string input, bool shift)
+    {
+        if (!English && !shift)
+        {
+            var (spelling, replaceTail) = GodanKeyboard.ShortcutInput(input, RawInput);
+            for (var i = 0; i < replaceTail; i++) Key(VirtualKeys.Back);
+            input = spelling;
+        }
+        foreach (var c in input) InputKanaOrKey(c, shift);
+    }
     public void Space(bool fullWidth)
     {
         if (!fullWidth) { Character(' '); return; }
@@ -253,9 +264,13 @@ public sealed class AndroidInputSession : IDisposable
     {
         if (key.Action(direction) is not { } action) return;
         if (action.Kind == GodanActionKind.Brackets) { BeginBracketConversion(action.Input); return; }
-        if (action.Kind == GodanActionKind.Punctuation) { Character(action.Input == "、" ? ',' : action.Input == "。" ? '.' : action.Input.FirstOrDefault()); return; }
+        if (action.Kind == GodanActionKind.Punctuation)
+        {
+            InputKanaOrKey(action.Input == "、" ? ',' : action.Input == "。" ? '.' : action.Input[0], shift);
+            return;
+        }
         if (EditKana(action.Kind)) return;
-        foreach (var c in action.Input) InputKanaOrKey(c, shift);
+        GodanShortcut(action.Input, shift);
     }
 
     public void Kana12Input(GodanKey key, GodanDirection direction, bool shift = false)
@@ -263,7 +278,7 @@ public sealed class AndroidInputSession : IDisposable
         if (key.Action(direction) is not { } action) return;
         if (action.Kind == GodanActionKind.Brackets) { BeginBracketConversion(action.Input); return; }
         if (EditKana(action.Kind)) return;
-        if (action.Kind == GodanActionKind.Punctuation) { foreach (var c in action.Input) Character(c); return; }
+        if (action.Kind == GodanActionKind.Punctuation) { foreach (var c in action.Input) InputKanaOrKey(c, shift); return; }
         var now = Environment.TickCount64;
         var order = direction == GodanDirection.Tap ? Kana12Keyboard.CycleOrder(key) : [];
         if (order.Length > 1 && ReferenceEquals(key, _cycleKey) && now - _cycleAt < 1200 && _cycleIndex + 1 < order.Length)
@@ -282,10 +297,17 @@ public sealed class AndroidInputSession : IDisposable
             if (ChoosingBrackets) Commit();
             _host.InsertKana(value, _field());
         }
-        else if (!Character(shift ? char.ToUpperInvariant(value) : value) && value == '～')
+        else
         {
-            Commit();
-            _output([new TextEdit(0, value.ToString())], null);
+            var character = shift ? char.ToUpperInvariant(value) : value;
+            if (Character(character)) return;
+            if (character == '～')
+            {
+                Commit();
+                _output([new TextEdit(0, character.ToString())], null);
+            }
+            else if (English)
+                _output([new TextEdit(0, character.ToString())], View);
         }
     }
 

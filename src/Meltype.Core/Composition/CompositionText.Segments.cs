@@ -128,6 +128,8 @@ internal static partial class CompositionText
     private static IReadOnlyList<IReadOnlyList<CompositionSegment>> SegmentWithProtection(TextReading state, TextEnv env, IReadOnlyList<CompositionUnit> units, List<Func<string>> reasons, int count)
     {
         var spans = CompositionText.ProtectedSpans(state);
+        if (!state.KanaInput && !CompositionText.EffectiveManual(state, env) && state.Mode == DisplayMode.Auto)
+            spans = ModelNumberSpans.AddTo(spans, units, CompositionText.Pending(state));
         if (spans.Count == 0)
             return env.Detector.SegmentAlternatives(LearnedLanguages(env), units, CompositionText.Pending(state), env.Context().PrecedingEnglish, env.Context().FollowingEnglish, CompositionText.EffectiveManual(state, env), env.Context().PrecedingEnglishSentence, state.KanaInput, CompositionText.PunctuatesAfterEnglish(env), state.EnglishMentions, count, reasons);
         var raw = CompositionText.Raw(state);
