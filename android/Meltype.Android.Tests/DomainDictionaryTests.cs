@@ -1,22 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using Meltype.AndroidCore;
-using Meltype.Composition;
+using Meltype.Dictionary;
 
 internal static class DomainDictionaryTests
 {
-    private sealed class Plain : IKanjiConverter
-    {
-        public string? Convert(string hiragana) => null;
-        public IReadOnlyList<ConversionClause>? ConvertClauses(string hiragana, string? context = null) => null;
-    }
-
-    private sealed class SaikiConverter : IKanjiConverter
-    {
-        public string? Convert(string hiragana) => hiragana == "さいき" ? "再起" : null;
-        public IReadOnlyList<ConversionClause>? ConvertClauses(string hiragana, string? context = null) =>
-            hiragana == "さいき" ? [new("さいき", "再起")] : null;
-    }
-
     public static void Run()
     {
         var dictionary = CandidateDictionary.Load(null);
@@ -38,7 +25,8 @@ internal static class DomainDictionaryTests
             throw new Exception("分野辞書が文節区切り判定に使われています");
         Console.WriteLine("PASS: domain dictionaries provide terms without affecting clause segmentation");
 
-        var shown = new AndroidInputSession(new Plain(), _ => [], (_, _, _) => { });
+        using var shownFixture = new SessionFixture();
+        var shown = shownFixture.Session;
         foreach (var c in "sentankyodaishou") shown.Character(c);
         shown.Space(false);
         var candidates = shown.View!.Candidates.ToList();
@@ -55,28 +43,28 @@ internal static class DomainDictionaryTests
             ("kank\bi\n", "かに"),
         })
         {
-            var output = "";
-            var session = new AndroidInputSession(new Plain(), _ => [],
-                (op, text, _) => { if (op == 1) output += text; });
+            using var fixture = new SessionFixture();
+            var session = fixture.Session;
             foreach (var c in keys)
             {
                 if (c == '\b') session.Key(0x08);
                 else if (c == '\n') session.Key(0x0D);
                 else session.Character(c);
             }
+            var output = fixture.Text;
             if (output != expected) throw new Exception($"BackSpace 後の再判定が違います: {keys.Replace("\b", "<BS>")} → {output} (期待 {expected})");
         }
         Console.WriteLine("PASS: BackSpace re-evaluates doubled consonants and n");
 
-        var path = Path.Combine(Path.GetTempPath(), "meltype-domain-test-" + Guid.NewGuid().ToString("N") + ".json");
-        var user = new AndroidUserDictionary(path);
+        using var orderedFixture = new SessionFixture(MozcCandidateTests.SingleClause("さいき", "再起", "再帰", "最期", "才気", "佐伯", "催奇"));
+        var user = new AndroidUserDictionary(Path.Combine(orderedFixture.DirectoryPath, "user-dictionary.json"));
         user.Add("さいき", "PSYQUI");
         user.Add("さいき", "サイキ");
-        var ordered = new AndroidInputSession(new SaikiConverter(),
-            reading => reading == "さいき" ? ["再帰", "最期", "才気", "佐伯", "催奇"] : [],
-            (_, _, _) => { }, userDictionary: user);
+        var ordered = orderedFixture.Session;
+        ordered.RecreateHost();
         foreach (var c in "saiki") ordered.Character(c);
         ordered.Space(false);
+        orderedFixture.WaitFor(() => ordered.View?.Candidates.Contains("再帰") == true);
         var list = ordered.View!.Candidates.ToList();
         // Android では先頭がエンジンの答え (再起) のまま。その後ろの辞書語が 2 次候補より前に残れば #1681 は満たす。
         if (list.Count < 4 || list[0] != "再起" || list[1] != "サイキ" || list[2] != "PSYQUI" || list[3] != "再帰")

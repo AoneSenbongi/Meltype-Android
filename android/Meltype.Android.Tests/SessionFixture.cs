@@ -27,11 +27,15 @@ internal sealed class SessionFixture : IDisposable
             foreach (var edit in edits)
                 _committed = _committed[..Math.Max(0, _committed.Length - edit.DeleteBefore)] + edit.Text;
             _preedit = view?.Text ?? "";
-        }, dispatch: _updates.Enqueue);
+        }, field: () => new() { ShowTypingCandidates = true }, dispatch: _updates.Enqueue);
         Session.SetPreferences(new() { LearningEnabled = false });
     }
 
-    public void Clear() => _committed = _preedit = "";
+    public void Clear()
+    {
+        _committed = _preedit = "";
+        Edits.Clear();
+    }
 
     public void Dispose()
     {

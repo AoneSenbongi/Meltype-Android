@@ -18,6 +18,14 @@ Console.WriteLine("Core 1.8 Android suite. Pre-1.8 session tests awaiting migrat
 
 (Action Run, string Name)[] tests =
 [
+    (AdaptiveInputTests.Run, nameof(AdaptiveInputTests)),
+    (EditorCompositionTests.Run, nameof(EditorCompositionTests)),
+    (LiveConversionTests.Run, nameof(LiveConversionTests)),
+    (ModelNumberTests.Run, nameof(ModelNumberTests)),
+    (DomainDictionaryTests.Run, nameof(DomainDictionaryTests)),
+    (GodanBracketTests.Run, nameof(GodanBracketTests)),
+    (GodanSymbolCompositionTests.Run, nameof(GodanSymbolCompositionTests)),
+    (GodanSymbolTests.Run, nameof(GodanSymbolTests)),
     (BracketConversionTests.Run, nameof(BracketConversionTests)),
     (InputSettingTests.Run, nameof(InputSettingTests)),
     (AndroidUpdateTests.Run, nameof(AndroidUpdateTests)),

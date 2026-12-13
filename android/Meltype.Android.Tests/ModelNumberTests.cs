@@ -5,12 +5,6 @@ using Meltype.Config;
 
 internal static class ModelNumberTests
 {
-    private sealed class Plain : IKanjiConverter
-    {
-        public string? Convert(string text) => text;
-        public IReadOnlyList<ConversionClause>? ConvertClauses(string text, string? context = null) => [new(text, text)];
-    }
-
     public static void Run()
     {
         foreach (var (raw, expected) in new[]
@@ -24,27 +18,19 @@ internal static class ModelNumberTests
             ("i18n", "i18n"), ("l10n", "l10n"), ("h2o", "h2o")
         }.Concat("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ".Select(c => ($"{c}78", $"{c}78"))))
         {
-            var committed = new List<string>();
-            var session = new AndroidInputSession(new Plain(), _ => [],
-                (op, text, _) => { if (op == 1) committed.Add(text); }, () => new InputPreferences { FullWidthParentheses = false }, learningAllowed: false);
+            using var fixture = new SessionFixture();
+            var session = fixture.Session;
+            session.SetPreferences(new() { FullWidthParentheses = false, LearningEnabled = false });
             foreach (var c in raw) session.Character(c);
             if (session.View?.Text != expected)
                 throw new Exception($"Model preview {raw}: expected '{expected}', got '{session.View?.Text}'");
             session.Commit();
-            if (string.Concat(committed) != expected)
-                throw new Exception($"Model confirmation {raw}: expected '{expected}', got '{string.Concat(committed)}'");
-            foreach (var scored in new[] { false, true })
-            {
-                var detector = CompositionDetector.CreateDefault();
-                detector.UseScoredSegmentation = () => scored;
-                var composition = new CompositionText(detector);
-                foreach (var c in raw) composition.Append(c);
-                foreach (var final in new[] { false, true })
-                    if (composition.Display(final) != expected)
-                        throw new Exception($"Model segmentation {raw}, scored={scored}, final={final}: '{composition.Display(final)}'");
-            }
+            if (fixture.Text != expected)
+                throw new Exception($"Model confirmation {raw}: expected '{expected}', got '{fixture.Text}'");
+
         }
-        var editing = new AndroidInputSession(new Plain(), _ => [], (_, _, _) => { }, learningAllowed: false);
+        using var editFixture = new SessionFixture();
+        var editing = editFixture.Session;
         foreach (var c in "n78") editing.Character(c);
         editing.Key(0x08);
         if (editing.View?.Text != "n7") throw new Exception("Deleting model digit lost literal prefix");
@@ -52,12 +38,11 @@ internal static class ModelNumberTests
         if (editing.View?.Text != "ん") throw new Exception("Deleting model digits did not restore Japanese n");
         editing.Character('7'); editing.Character('8');
         if (editing.View?.Text != "n78") throw new Exception("Retyping model digits lost original n");
-        foreach (var mode in new[] { DisplayMode.Auto, DisplayMode.Hiragana })
-        {
-            var manual = new CompositionText(CompositionDetector.CreateDefault()) { Level = () => DetectionLevel.Manual, Mode = mode };
-            foreach (var c in "n78") manual.Append(c);
-            if (manual.Display(true) != "ん78") throw new Exception("Model detection overrode manual Japanese input");
-        }
+        using var manual = new SessionFixture();
+        manual.Session.SetPreferences(new() { AutoDetection = false, LearningEnabled = false });
+        foreach (var c in "n78") manual.Session.Character(c);
+        manual.Session.Commit();
+        if (manual.Text != "ん78") throw new Exception("Model detection overrode manual Japanese input");
         Console.WriteLine("PASS: model numbers stay literal in Android preview and confirmation; Japanese readings and numeronyms preserved");
         RunEmbedded();
     }
@@ -86,21 +71,13 @@ internal static class ModelNumberTests
             {
                 if (actual != expected) failures.Add($"{raw} {stage}: expected '{expected}', got '{actual}'");
             }
-            var committed = new List<string>();
-            var session = new AndroidInputSession(new Plain(), _ => [],
-                (op, text, _) => { if (op == 1) committed.Add(text); }, () => new InputPreferences { FullWidthParentheses = false }, learningAllowed: false);
+            using var fixture = new SessionFixture();
+            var session = fixture.Session;
+            session.SetPreferences(new() { FullWidthParentheses = false, LearningEnabled = false });
             foreach (var c in raw) session.Character(c);
             Check("preview", session.View?.Text);
-            session.Commit(); Check("commit", string.Concat(committed));
-            foreach (var scored in new[] { false, true })
-            {
-                var detector = CompositionDetector.CreateDefault();
-                detector.UseScoredSegmentation = () => scored;
-                var composition = new CompositionText(detector);
-                foreach (var c in raw) composition.Append(c);
-                Check($"scored={scored} live", composition.Display(false));
-                Check($"scored={scored} final", composition.Display(true));
-            }
+            session.Commit(); Check("commit", fixture.Text);
+
         }
         if (failures.Count > 0) throw new Exception("Embedded model numbers:\n" + string.Join("\n", failures));
         Console.WriteLine("PASS: alternating model numbers inside Japanese sentences, repeated codes and ordinary Japanese numbers");

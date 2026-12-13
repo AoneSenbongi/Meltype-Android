@@ -34,6 +34,7 @@ internal static class MozcCandidateTests
                 var inLiveBar = fixture.WaitFor(() => live.View?.Predictions?.Contains("誤字") == true ||
                     live.View?.Candidates.Contains("誤字") == true);
                 live.Space(false);
+                live.Key(0x25, shift: true);
                 live.Key(0x27, shift: true);
                 var afterResize = fixture.WaitFor(() => live.View?.Candidates.Contains("誤字") == true);
                 if (!inLiveBar || !afterResize)
@@ -43,10 +44,10 @@ internal static class MozcCandidateTests
         }
         Console.WriteLine("PASS: whole-reading goji homophones, unchanged automatic segmentation, bounded resize and reading validation");
     }
-    internal static Func<byte[], byte[]> SingleClause(string reading, string text) => input => input[1] switch
+    internal static Func<byte[], byte[]> SingleClause(string reading, string text, params string[] alternatives) => input => input[1] switch
     {
         1 => N(1, 1),
-        3 => B(5, G(2, S(4, text), S(6, reading))).Concat(B(14, B(2, S(4, text)))).ToArray(),
+        3 => B(5, G(2, S(4, text), S(6, reading))).Concat(B(14, alternatives.Prepend(text).Select(candidate => B(2, S(4, candidate))).ToArray())).ToArray(),
         _ => [],
     };
 

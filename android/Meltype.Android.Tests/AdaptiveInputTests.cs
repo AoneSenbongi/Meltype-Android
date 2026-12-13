@@ -9,11 +9,10 @@ internal static class AdaptiveInputTests
         var builtIn = NextKeyPrediction.BuiltIn();
         if (builtIn.Probability("arigat", 'o') < .55)
             throw new Exception("Built-in prediction missed arigat -> o: " + builtIn.Probability("arigat", 'o'));
-        var ops = new List<int>();
-        var session = new AndroidInputSession(new Plain(), _ => [], (op, _, _) => ops.Add(op));
-        session.Character('a');
-        if (ops.FirstOrDefault() != 2 || session.View == null)
-            throw new Exception("Initial Hide/Show prediction lifecycle fixture changed");
+        using var fixture = new SessionFixture();
+        fixture.Session.Character('a');
+        if (fixture.Session.View is null || fixture.Edits.Count != 0)
+            throw new Exception("First key did not start an uncommitted composition");
         var prediction = new NextKeyPrediction(["time", "timer", "tiny", "nihongo"]);
         if (prediction.Probability("tim", 'e') != 1 || prediction.Probability("", 'e') != 0 ||
             prediction.Probability("unknown", 'e') != 0) throw new Exception("Next-key prefix prediction failed");
@@ -28,10 +27,5 @@ internal static class AdaptiveInputTests
             AdaptiveKeyTarget.Capture([new('w',0,0,40,54),new('e',40,54,40,54)],38,27,_=>1)!.Alternatives.Count != 0)
             throw new Exception("Touch evidence included a gap or a different row");
         Console.WriteLine("PASS: prefix prediction and bounded deferred touch evidence");
-    }
-    sealed class Plain : IKanjiConverter
-    {
-        public string? Convert(string text) => text;
-        public IReadOnlyList<ConversionClause>? ConvertClauses(string text, string? context = null) => [new(text, text)];
     }
 }
