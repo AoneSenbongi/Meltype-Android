@@ -1,22 +1,4 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
   <ItemGroup><ProjectReference Include="../Meltype.Android.Core/Meltype.Android.Core.csproj" /></ItemGroup>
-  <ItemGroup>
-    <!-- These assertions still depend on the pre-1.8 Android session or removed engines. -->
-    <Compile Remove="Program.cs;
-                     ClauseReviewTests.cs;
-                     ConversionSelectionTests.cs;
-                     CorrectedWordBoundaryTests.cs;
-                     GodanCorrectionTests.cs;
-                     GodanEditingTests.cs;
-                     GodanZenzTests.cs;
-                     NeuralConversionTests.cs;
-                     PersonalRomajiTests.cs;
-                     PersonalTypoLearningTests.cs;
-                     RuleBasedCorrectionTests.cs;
-                     SemanticLearningTests.cs;
-                     TouchCorrectionTests.cs;
-                     UnifiedKeyboardTests.cs;
-                     ZenzEvaluationTests.cs" />
-  </ItemGroup>
 </Project>
