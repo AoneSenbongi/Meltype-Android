@@ -142,7 +142,11 @@ public sealed partial class KeyboardService : InputMethodService
                 _session.SetQwerty(!_godanEnabled);
                 _main.Post(() => { _nextKeyPrediction = prediction; _ready = true; Status(); });
             }
-            catch (Exception) { _main.Post(() => Toast.MakeText(this, "変換エンジンを起動できません。入力方法を切り替えてください。", ToastLength.Long)!.Show()); }
+            catch (Exception error)
+            {
+                global::Android.Util.Log.Error("MeltypeInput", "Engine initialization failed: " + error);
+                _main.Post(() => Toast.MakeText(this, "変換エンジンを起動できません。入力方法を切り替えてください。", ToastLength.Long)!.Show());
+            }
         });
     }
     public override void OnWindowShown()
