@@ -5,6 +5,17 @@ public static class NazunaChangeLog
 {
     private const int Capacity = 20;
     private static readonly Queue<string> Entries = new();
+    private static string? _rankingStatus;
+
+    internal static void RankingStatus(string status)
+    {
+        lock (Entries) _rankingStatus = $"{DateTime.Now:HH:mm:ss}  {status}";
+    }
+
+    public static string? LatestRankingStatus()
+    {
+        lock (Entries) return _rankingStatus;
+    }
 
     internal static void Record(string[] candidates, int[] order) =>
         Append("候補順", string.Join(" / ", candidates), string.Join(" / ", order.Select(i => candidates[i])));

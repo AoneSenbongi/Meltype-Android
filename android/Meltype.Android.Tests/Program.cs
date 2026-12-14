@@ -32,6 +32,7 @@ if (args.Length != 0)
 
 (Action Run, string Name)[] tests =
 [
+    (NazunaRankingLogTests.Run, nameof(NazunaRankingLogTests)),
     (RuleBasedCorrectionTests.Run, nameof(RuleBasedCorrectionTests)),
     (PersonalRomajiTests.Run, nameof(PersonalRomajiTests)),
     (PersonalTypoLearningTests.Run, nameof(PersonalTypoLearningTests)),

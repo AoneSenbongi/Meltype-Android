@@ -39,7 +39,7 @@ public sealed class AndroidInputSession : IDisposable
                 dispatch, PublishCorrection, zenzDiagnostic);
         if (nazuna is not null && dispatch is not null)
         {
-            _nazuna = new AndroidNazunaReview(nazuna, dispatch);
+            _nazuna = new AndroidNazunaReview(nazuna.ScoreProseAsync, dispatch, nazuna);
             _nazunaTypo = new AndroidZenzReview(new NazunaTypoEvaluator(nazuna),
                 new AndroidMozcConverter(mozcTransport, learning: false),
                 dispatch, PublishCorrection, null, NazunaChangeLog.RecordCorrection);

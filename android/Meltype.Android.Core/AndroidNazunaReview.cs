@@ -3,9 +3,12 @@ using Meltype.Composition;
 
 namespace Meltype.AndroidCore;
 
-internal sealed class AndroidNazunaReview(NativeZenzEvaluator model, Action<Action> dispatch) : IDisposable
+internal sealed class AndroidNazunaReview(
+    Func<string, string[], CancellationToken, Task<double[]?>> score, Action<Action> dispatch,
+    IDisposable? resource = null) : IDisposable
 {
     private CancellationTokenSource? _pending;
+    private bool _ranking;
 
     public void Start(CompositionView view, string left, string right,
         Func<bool> stillCurrent, Func<int[], bool> apply)
@@ -15,6 +18,8 @@ internal sealed class AndroidNazunaReview(NativeZenzEvaluator model, Action<Acti
         if (candidates.Length < 2 || candidates.Any(c => c.Length is < 1 or > 64 || c.Any(char.IsControl))) return;
         var (prompt, completions) = Prose(left, right, candidates);
         _pending = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        _ranking = true;
+        NazunaChangeLog.RankingStatus("候補を採点中");
         _ = Rank(prompt, completions, candidates, stillCurrent, apply, _pending.Token);
     }
 
@@ -37,21 +42,40 @@ internal sealed class AndroidNazunaReview(NativeZenzEvaluator model, Action<Acti
     {
         try
         {
-            var scores = await model.ScoreProseAsync(prompt, completions, cancellation).ConfigureAwait(false);
-            if (scores is null || cancellation.IsCancellationRequested) return;
-            var order = Enumerable.Range(0, scores.Length).OrderByDescending(i => scores[i]).ToArray();
-            if (order.SequenceEqual(Enumerable.Range(0, scores.Length))) return;
-            dispatch(() =>
+            var scores = await score(prompt, completions, cancellation).ConfigureAwait(false);
+            Complete(cancellation, () =>
             {
-                if (cancellation.IsCancellationRequested || !stillCurrent()) return;
-                if (apply(order)) NazunaChangeLog.Record(candidates, order);
+                if (!stillCurrent()) return "入力が変わったため採点結果を破棄";
+                if (scores is null || scores.Length != candidates.Length) return "候補の採点結果なし";
+                var order = Enumerable.Range(0, scores.Length).OrderByDescending(i => scores[i]).ToArray();
+                if (order.SequenceEqual(Enumerable.Range(0, scores.Length))) return "採点完了・候補順は同じ";
+                if (!apply(order)) return "候補順を反映できませんでした";
+                NazunaChangeLog.Record(candidates, order);
+                return "候補順を変更";
             });
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException)
+        {
+            Complete(cancellation, () => "候補の採点が時間内に完了しませんでした");
+        }
+        catch (Exception error)
+        {
+            Meltype.Diagnostics.Log.Warn("Nazunaの候補採点に失敗: " + error.GetType().Name);
+            Complete(cancellation, () => "候補の採点に失敗");
+        }
     }
+
+    private void Complete(CancellationToken cancellation, Func<string> result) => dispatch(() =>
+    {
+        if (_pending is null || _pending.Token != cancellation) return;
+        _ranking = false;
+        NazunaChangeLog.RankingStatus(cancellation.IsCancellationRequested ? "候補の採点が時間内に完了しませんでした" : result());
+    });
 
     public void Cancel()
     {
+        if (_ranking) NazunaChangeLog.RankingStatus("入力や変換の操作により採点を中断");
+        _ranking = false;
         _pending?.Cancel();
         _pending?.Dispose();
         _pending = null;
@@ -60,6 +84,6 @@ internal sealed class AndroidNazunaReview(NativeZenzEvaluator model, Action<Acti
     public void Dispose()
     {
         Cancel();
-        model.Dispose();
+        resource?.Dispose();
     }
 }
