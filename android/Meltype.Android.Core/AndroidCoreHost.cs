@@ -136,7 +136,6 @@ public sealed class AndroidCoreHost : IDisposable
     public void EditKana(KanaEdit edit) => ApplyLocalEdit(() => _host.EditKana(edit));
     public void InsertKana(char kana, ImeField field) => ApplyLocalEdit(() => _host.InsertKana(kana, field));
     public void RestoreAutomaticMode() => ApplyLocalEdit(() => _host.RestoreAutomaticMode());
-    public void CommitThroughSelectedClause() => ApplyLocalEdit(() => _host.CommitThroughSelectedClause());
 
     private bool ApplyLocalEdit(Func<ImeOutput?> edit)
     {

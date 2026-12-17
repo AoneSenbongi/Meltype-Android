@@ -221,7 +221,7 @@ public sealed class AndroidInputSession : IDisposable
         }
         if (code == VirtualKeys.Return && View is { Converting: true })
         {
-            _host.CommitThroughSelectedClause();
+            Commit();
             return true;
         }
         if (code == VirtualKeys.Return && (_qwerty || _preferences.EnterCommitsAsShown || LastAiCorrection is not null) &&
