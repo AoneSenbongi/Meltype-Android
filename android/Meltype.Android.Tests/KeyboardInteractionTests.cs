@@ -99,6 +99,15 @@ internal static class KeyboardInteractionTests
             KeyTouchBounds.Contains(-9, 20, 36, 54, 8) ||
             KeyTouchBounds.Contains(20, 62, 36, 54, 8))
             throw new Exception("Touch slop lost small movement or accepted large movement");
+        var repeatOutput = "";
+        var repeated = new SymbolPress(() => repeatOutput += "a", () => repeatOutput += "@", sequence, repeatTap: true);
+        repeated.Down(); repeated.Hold(); repeated.Hold(); repeated.Up(); repeated.Hold();
+        if (repeatOutput != "aa") throw new Exception("Repeat must stop on release without an extra tap");
+        repeated.Down(); repeated.Move(0, -30, 24); repeated.Hold(); repeated.Up();
+        if (repeatOutput != "aa@") throw new Exception("Up flick must suppress repeat");
+        repeated.Down(); repeated.Hold(); repeated.Move(0, -30, 24); sequence.BeforePress(); repeated.Hold();
+        repeated.Down(); repeated.Cancel(); repeated.Hold();
+        if (repeatOutput != "aa@a") throw new Exception("Repeat must stop on another key or cancellation");
         var gesture = new SymbolPress(() => taps++, () => holds++);
         gesture.Down(); gesture.Up(); gesture.Hold();
         if(taps != 1 || holds != 0) throw new Exception("Tap/late timer produced symbol");

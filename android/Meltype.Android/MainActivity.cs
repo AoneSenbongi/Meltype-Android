@@ -128,6 +128,21 @@ public sealed class MainActivity : Activity
             else Toast.MakeText(this,"英語の数字入力の設定を保存できません。",ToastLength.Short)!.Show();
         };
         numbersRow.AddView(numbersChoice,new LinearLayout.LayoutParams(-2,Dp(48)));keyboardSettings.AddView(numbersRow);
+        var holdRow = new LinearLayout(this); holdRow.SetGravity(GravityFlags.CenterVertical);
+        holdRow.AddView(Label("QWERTYの長押し", 14, MobileStyle.Ink), new LinearLayout.LayoutParams(0,-2,1));
+        var holdChoice = new Spinner(this) { ContentDescription = "QWERTYの長押し" };
+        var holdAdapter = new ArrayAdapter<string>(this,global::Android.Resource.Layout.SimpleSpinnerItem,new[]{"記号","連続入力"});
+        holdAdapter.SetDropDownViewResource(global::Android.Resource.Layout.SimpleSpinnerDropDownItem);
+        holdChoice.Adapter = holdAdapter;
+        var selectedHold = layoutPreferences.GetBoolean("repeat-characters", false) ? 1 : 0;
+        holdChoice.SetSelection(selectedHold);
+        holdChoice.ItemSelected += (_,e) =>
+        {
+            if(e.Position==selectedHold)return;
+            if(layoutPreferences.Edit()!.PutBoolean("repeat-characters",e.Position==1)!.Commit()) selectedHold=e.Position;
+            else Toast.MakeText(this,"QWERTYの長押しの設定を保存できません。",ToastLength.Short)!.Show();
+        };
+        holdRow.AddView(holdChoice,new LinearLayout.LayoutParams(-2,Dp(48)));keyboardSettings.AddView(holdRow);
         var themeRow = new LinearLayout(this);
         themeRow.SetGravity(GravityFlags.CenterVertical);
         themeRow.AddView(Label("テーマ", 14, MobileStyle.Ink), new LinearLayout.LayoutParams(0, -2, 1));
@@ -225,6 +240,9 @@ public sealed class MainActivity : Activity
                 var settings = preferences.Current;
                 selectedLayout = Math.Clamp(layoutPreferences.GetInt("layout-mode", 2), 0, 2);
                 if (layoutChoice.SelectedItemPosition != selectedLayout) layoutChoice.SetSelection(selectedLayout);
+                englishRow.Visibility = numbersRow.Visibility = selectedLayout == 2 ? ViewStates.Visible : ViewStates.Gone;
+                selectedHold = layoutPreferences.GetBoolean("repeat-characters", false) ? 1 : 0;
+                if (holdChoice.SelectedItemPosition != selectedHold) holdChoice.SetSelection(selectedHold);
                 selectedEnglish = layoutPreferences.GetBoolean("kana12-english-qwerty", false) ? 1 : 0;
                 if (englishChoice.SelectedItemPosition != selectedEnglish) englishChoice.SetSelection(selectedEnglish);
                 selectedNumbers = layoutPreferences.GetBoolean("kana12-english-tenkey", true) ? 0 : 1;
@@ -495,7 +513,7 @@ public sealed class MainActivity : Activity
     private sealed class LayoutPreferenceListener(Action changed) : Java.Lang.Object, ISharedPreferencesOnSharedPreferenceChangeListener
     {
         public void OnSharedPreferenceChanged(ISharedPreferences? preferences, string? key)
-        { if (key is "layout-mode" or "kana12-english-qwerty" or "kana12-english-tenkey") changed(); }
+        { if (key is "layout-mode" or "kana12-english-qwerty" or "kana12-english-tenkey" or "repeat-characters") changed(); }
     }
     protected override void OnResume()
     {

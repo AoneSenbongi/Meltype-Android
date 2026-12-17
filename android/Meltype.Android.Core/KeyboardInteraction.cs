@@ -12,12 +12,19 @@ public static class KeyTouchBounds
     public static bool Contains(float x, float y, int width, int height, int slop) =>
         x >= -slop && x < width + slop && y >= -slop && y < height + slop;
 }
-public sealed class SymbolPress(Action tap, Action hold, KeyPressOrder? order = null, bool longPressEnabled = true)
+public sealed class SymbolPress(Action tap, Action hold, KeyPressOrder? order = null, bool longPressEnabled = true, bool repeatTap = false)
 {
-    private bool _down, _fired;
+    private bool _down, _fired, _repeating;
     public void Down() { order?.BeforePress(); _down = true; _fired = false; order?.Track(this); }
     private void Activate() { if (_down && !_fired) { _fired = true; hold(); } }
-    public void Hold() { if (longPressEnabled) Activate(); }
+    public bool Hold()
+    {
+        if (!longPressEnabled || !_down || (_fired && !_repeating)) return false;
+        if (!repeatTap) { Activate(); return false; }
+        _fired = _repeating = true;
+        tap();
+        return _repeating;
+    }
     public bool Move(float dx, float dy, float threshold)
     {
         if (!_down || threshold <= 0 || dy >= 0 || -dy <= Math.Abs(dx)) return false;
@@ -25,7 +32,7 @@ public sealed class SymbolPress(Action tap, Action hold, KeyPressOrder? order = 
         return true;
     }
     public void Up() { var fire = _down && !_fired; Cancel(); if (fire) tap(); }
-    public void Cancel() { _down = false; _fired = false; order?.Release(this); }
+    public void Cancel() { _down = _fired = _repeating = false; order?.Release(this); }
 }
 public static class CursorMovement
 {

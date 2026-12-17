@@ -343,7 +343,7 @@ public sealed partial class KeyboardService : InputMethodService
                 var flick = _symbols && !extra ? KeyboardSymbols.Flick(pair ?? c.ToString()) : null;
                 var key = pair != null && flick == null ? AddKey(line, pair, () => BeginBrackets(pair), description: "括弧 " + pair + "の種類を選ぶ")
                     : AddKey(line, pair ?? c.ToString(), () => Input(_shiftState.Apply(c)), side == 0 ? 10f / 9 : 1, hint: _symbols ? flick : KeyboardSymbols.For(c),
-                        longAction: (_symbols ? flick : KeyboardSymbols.For(c)) is { } symbol ? () => InputSymbol(symbol) : null);
+                        repeatTap: RepeatCharacters, longAction: (_symbols ? flick : KeyboardSymbols.For(c)) is { } symbol ? () => InputSymbol(symbol) : null);
                 if (char.IsLetter(c)) _letters.Add((key, c));
             }
             if (shortRow)
@@ -487,9 +487,9 @@ public sealed partial class KeyboardService : InputMethodService
         var godanSymbols = _symbols && _layoutMode == GodanLayout;
         AddKey(controls, _symbols ? (godanSymbols ? "五段" : "ABC") : "123", () => { _extraSymbols = false; _symbols = !_symbols; BuildKeyRows(); Status(); }, height: height, description: godanSymbols ? "GODAN配列に戻る" : "数字・記号と英字配列を切り替える", longAction: ShowExtraSymbols, hint: _symbols ? null : "▴", flickThreshold: Dp(GodanKeyboard.FlickThresholdDp));
         _mode = AddKey(controls, "日英", ToggleMode, height: height, description: "英語専用モードに切り替える", hint: "▴", longAction: ShowCharacterModes, longPressEnabled: false);
-        _punctuation = AddKey(controls, ",", () => Input(_punctuationInput), height: height, hint: ".", longAction: () => Input(_punctuationAlternate));
+        _punctuation = AddKey(controls, ",", () => Input(_punctuationInput), height: height, hint: ".", repeatTap: RepeatCharacters, longAction: () => Input(_punctuationAlternate));
         _punctuationHint = (TextView)((FrameLayout)_punctuation.Parent!).GetChildAt(1)!;
-        _punctuation.ContentDescription = "句読点、右上の文字は上フリック・長押しで入力";
+        _punctuation.ContentDescription = RepeatCharacters ? "句読点、上フリックで右上の文字、長押しで連続入力" : "句読点、右上の文字は上フリック・長押しで入力";
         AddKey(controls, "空白", InputSpace, 3, height, description: "空白・変換");
         AddKey(controls, "←", () => Special(0x25), height: height, description: "左へ移動");
         AddKey(controls, "→", () => Special(0x27), height: height, description: "右へ移動");
@@ -658,7 +658,9 @@ public sealed partial class KeyboardService : InputMethodService
     }
 
     private int Dp(int pixels) => MobileStyle.Dp(this, pixels);
-    private Button AddKey(LinearLayout row, string label, Action action, float weight = 1, int height = 54, string? description = null, bool repeat = false, string? hint = null, Action? longAction = null, bool longPressEnabled = true, int flickThreshold = 0)
+    private bool RepeatCharacters => _layoutPreferences?.GetBoolean("repeat-characters", false) == true;
+
+    private Button AddKey(LinearLayout row, string label, Action action, float weight = 1, int height = 54, string? description = null, bool repeat = false, string? hint = null, Action? longAction = null, bool longPressEnabled = true, int flickThreshold = 0, bool repeatTap = false)
     {
         var key = new Button(this) { Text = label, TextSize = label.Length > 1 ? 13 : 20, ContentDescription = description ?? label };
         key.SetSingleLine(true);
@@ -667,7 +669,7 @@ public sealed partial class KeyboardService : InputMethodService
         {
             var touch = new KeyTouch(_main!, invoke, repeat, _pressOrder, ViewConfiguration.Get(this)!.ScaledTouchSlop,
                 longAction == null ? null : () => { _predictionPrefix = ""; _pendingLetterTouch = null; longAction(); _shiftState.Consume(); Status(); },
-                label.Length == 1 && label[0] is >= 'a' and <= 'z' ? CaptureLetterTouch : null, hint == null ? flickThreshold : Dp(24), longPressEnabled);
+                label.Length == 1 && label[0] is >= 'a' and <= 'z' ? CaptureLetterTouch : null, hint == null ? flickThreshold : Dp(24), longPressEnabled, repeatTap);
             _touches.Add(touch); key.SetOnTouchListener(touch);
         }
         View cell = key;
@@ -754,7 +756,7 @@ public sealed partial class KeyboardService : InputMethodService
 
     internal void OnLayoutPreferenceChanged() => _main?.Post(ApplyLayoutPreference);
 
-    internal void OnKana12EnglishPreferenceChanged() => _main?.Post(() =>
+    internal void OnKeyboardOptionChanged() => _main?.Post(() =>
     {
         _kana12EnglishQwerty = _layoutPreferences?.GetBoolean("kana12-english-qwerty", false) ?? false;
         _kana12EnglishTenkey = _layoutPreferences?.GetBoolean("kana12-english-tenkey", true) ?? true;
@@ -795,18 +797,23 @@ public sealed partial class KeyboardService : InputMethodService
             _layoutPreferences!.Edit()!.PutInt("layout-mode", mode)!.Apply();
             ApplyLayoutPreference();
         });
-        Row("英字", ["フリック", "QWERTY"], _kana12EnglishQwerty ? 1 : 0, mode =>
+        if (_layoutMode == Kana12Layout)
         {
-            _kana12EnglishQwerty = mode == 1;
-            _layoutPreferences!.Edit()!.PutBoolean("kana12-english-qwerty", _kana12EnglishQwerty)!.Apply();
-            BuildKeyRows(); Status();
-        });
-        Row("数字入力", ["テンキー", "QWERTY"], _kana12EnglishTenkey ? 0 : 1, mode =>
-        {
-            _kana12EnglishTenkey = mode == 0;
-            _layoutPreferences!.Edit()!.PutBoolean("kana12-english-tenkey", _kana12EnglishTenkey)!.Apply();
-            BuildKeyRows(); Status();
-        });
+            Row("英字", ["フリック", "QWERTY"], _kana12EnglishQwerty ? 1 : 0, mode =>
+            {
+                _kana12EnglishQwerty = mode == 1;
+                _layoutPreferences!.Edit()!.PutBoolean("kana12-english-qwerty", _kana12EnglishQwerty)!.Apply();
+                BuildKeyRows(); Status();
+            });
+            Row("数字入力", ["テンキー", "QWERTY"], _kana12EnglishTenkey ? 0 : 1, mode =>
+            {
+                _kana12EnglishTenkey = mode == 0;
+                _layoutPreferences!.Edit()!.PutBoolean("kana12-english-tenkey", _kana12EnglishTenkey)!.Apply();
+                BuildKeyRows(); Status();
+            });
+        }
+        Row("QWERTY長押し", ["記号", "連続入力"], RepeatCharacters ? 1 : 0, mode =>
+            _layoutPreferences!.Edit()!.PutBoolean("repeat-characters", mode == 1)!.Apply());
         Row("テーマ", ["端末", "ライト", "ダーク"], (int)MobileStyle.Theme(this), mode =>
         {
             if (!MobileStyle.SaveTheme(this, (KeyboardTheme)mode)) { SettingsSaveError(); return; }
@@ -843,7 +850,7 @@ public sealed partial class KeyboardService : InputMethodService
         public void OnSharedPreferenceChanged(ISharedPreferences? sharedPreferences, string? key)
         {
             if (key == "layout-mode") _owner.OnLayoutPreferenceChanged();
-            else if (key is "kana12-english-qwerty" or "kana12-english-tenkey") _owner.OnKana12EnglishPreferenceChanged();
+            else if (key is "kana12-english-qwerty" or "kana12-english-tenkey" or "repeat-characters") _owner.OnKeyboardOptionChanged();
         }
     }
 
@@ -1706,12 +1713,20 @@ public sealed partial class KeyboardService : InputMethodService
         private float _startX, _startY;
         private readonly Action<View, MotionEvent>? _capture;
         public KeyTouch(Handler handler, Action action, bool repeats, KeyPressOrder order, int slop, Action? longAction = null,
-            Action<View, MotionEvent>? capture = null, int flickThreshold = 0, bool longPressEnabled = true)
+            Action<View, MotionEvent>? capture = null, int flickThreshold = 0, bool longPressEnabled = true, bool repeatTap = false)
         {
             _capture = capture;
             _flickThreshold = flickThreshold;
             _handler = handler; _action = action; _repeats = repeats; _order = order; _slop = slop;
-            if(longAction != null) { _symbolPress = new SymbolPress(action,longAction,order,longPressEnabled); _longPress = new Java.Lang.Runnable(()=>_symbolPress.Hold()); }
+            if (longAction != null)
+            {
+                _symbolPress = new SymbolPress(action, longAction, order, longPressEnabled, repeatTap);
+                _longPress = new Java.Lang.Runnable(() =>
+                {
+                    if (_symbolPress.Hold()) _handler.PostDelayed(_longPress!, 60);
+                });
+            }
+            else if (repeatTap) _repeats = true;
             _repeat = new Java.Lang.Runnable(() => { if (!_held) return; _action(); _handler.PostDelayed(_repeat!, 60); });
         }
         public bool OnTouch(View? view, MotionEvent? e)
