@@ -11,6 +11,11 @@ public static class Kana12Keyboard
     public const int ColumnCount = 3;
     public const int RowCount = 4;
 
+    public static string? RestrictedText(GodanAction action) =>
+        action.Kind == GodanActionKind.Punctuation ||
+        (action.Kind == GodanActionKind.Input && action.Input is [>= '0' and <= '9'])
+            ? action.Input : null;
+
     private static GodanAction Kana(string text) => new(text, text);
 
     private static GodanKey Key(string label, string tap, string left, string? up, string? right, string? down) =>

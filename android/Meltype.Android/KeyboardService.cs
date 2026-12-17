@@ -624,7 +624,7 @@ public sealed partial class KeyboardService : InputMethodService
         _shiftState.Consume();
         if (_restricted)
         {
-            if (action.Kind == GodanActionKind.Punctuation) CurrentInputConnection?.CommitText(action.Input, 1);
+            if (Kana12Keyboard.RestrictedText(action) is { } text) CurrentInputConnection?.CommitText(text, 1);
             return;
         }
         _predictionPrefix = "";
