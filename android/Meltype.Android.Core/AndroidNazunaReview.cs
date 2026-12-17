@@ -47,7 +47,10 @@ internal sealed class AndroidNazunaReview(
             {
                 if (!stillCurrent()) return "入力が変わったため採点結果を破棄";
                 if (scores is null || scores.Length != candidates.Length) return "候補の採点結果なし";
-                var order = Enumerable.Range(0, scores.Length).OrderByDescending(i => scores[i]).ToArray();
+                var order = Enumerable.Range(0, scores.Length).ToArray();
+                var movable = order.Where(i => !candidates[i].Any(c => c is >= '\uff66' and <= '\uff9d')).ToArray();
+                var sorted = movable.OrderByDescending(i => scores[i]).ToArray();
+                for (var i = 0; i < movable.Length; i++) order[movable[i]] = sorted[i];
                 if (order.SequenceEqual(Enumerable.Range(0, scores.Length))) return "採点完了・候補順は同じ";
                 if (!apply(order)) return "候補順を反映できませんでした";
                 NazunaChangeLog.Record(candidates, order);

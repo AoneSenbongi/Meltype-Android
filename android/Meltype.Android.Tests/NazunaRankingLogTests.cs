@@ -33,6 +33,19 @@ internal static class NazunaRankingLogTests
         if (applied != 1 || NazunaChangeLog.Recent().Length != changesBefore + 1)
             throw new Exception("Only an applied reorder should create a change entry");
 
+        using var protectedKana = new AndroidNazunaReview((_, _, _) => Task.FromResult<double[]?>([1, 99, 4, 2]), updates.Enqueue);
+        var mixed = new CompositionView("日本語", ["日本語", "ﾆﾎﾝｺﾞ", "にほんご", "ニホンゴ"], 0, true, "");
+        protectedKana.Start(mixed, "", "", () => true, order =>
+        {
+            if (!order.SequenceEqual(new[] { 2, 1, 3, 0 }))
+                throw new Exception("Half-width katakana moved during ranking");
+            return true;
+        });
+        if (!updates.TryDequeue(out var ranked)) throw new Exception("No candidate order was dispatched");
+        ranked();
+        if (NazunaChangeLog.LatestRankingStatus()?.EndsWith("候補順を変更", StringComparison.Ordinal) != true)
+            throw new Exception("The normal candidates were not reordered");
+
         var pending = new TaskCompletionSource<double[]?>();
         using var canceled = new AndroidNazunaReview((_, _, _) => pending.Task, updates.Enqueue);
         canceled.Start(view, "", "", () => true, _ => throw new Exception("Canceled result was applied"));
