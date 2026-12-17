@@ -194,7 +194,15 @@ internal static class TypingKeys
             if (CompositionText.MoveCaret(input.Text, env, vk) is { } moved) Set(state, scene, input with { Text = moved, ModeByKey = false });
             return true;
         }
-        if (vk is VirtualKeys.Home or VirtualKeys.End || CompositionText.IsAlphanumeric(CompositionText.Read(input.Text, env), env)) return false;
+        if (vk is VirtualKeys.Home or VirtualKeys.End) return false;
+        var reading = CompositionText.Read(input.Text, env);
+        if (CompositionText.IsAlphanumeric(reading, env))
+        {
+            // 自動判定された英語は伸縮操作で文節編集に入る。明示的な英数入力や保護区間はそのまま扱う。
+            if (vk is not (VirtualKeys.Left or VirtualKeys.Right) || key.Shift == env.Settings.AtokConversionKeys ||
+                input.Text.Mode != DisplayMode.Auto || CompositionLifecycle.IsProtectedInput(scene) ||
+                !CompositionText.Raw(reading).Any(char.IsAsciiLetter)) return false;
+        }
         // 変換前でも矢印キーで文節の選択に入る (Mac のライブ変換と同じ)。
         ConvertingKeys.EnterClauseSelection(state, input, env, vk, key.Shift);
         return true;

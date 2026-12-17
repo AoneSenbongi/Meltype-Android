@@ -140,13 +140,15 @@ internal static class ConvertingKeys
         return true;
     }
 
-    /// <summary>変換前に矢印キーを押したとき: 文節に区切って、← なら最後の文節、→ なら最初の文節、↑ ↓ なら変換を始めたときの文節を選ぶ。</summary>
+    /// <summary>変換前に矢印キーを押したとき: 文節に区切って、← なら末尾の一つ前の文節、→ なら最初の文節、↑ ↓ なら変換を始めたときの文節を選ぶ。</summary>
     internal static void EnterClauseSelection(CompositionState state, CompositionInput input, CompositionEnv env, int vk, bool shift)
     {
         if (ConversionStart.StartConversion(state, input, env) is not { } scene) return;
         var conversion = ConversionStart.SplitWholeSentence(scene.Conversion);
+        if (vk is VirtualKeys.Left or VirtualKeys.Right && env.Settings.AtokConversionKeys) shift = !shift;
         conversion = conversion.WithSelected(vk switch
         {
+            VirtualKeys.Left when !shift && env.Settings.LiveConversion => Math.Max(0, conversion.Clauses.Count - 2),
             VirtualKeys.Left => conversion.Clauses.Count - 1,
             VirtualKeys.Right => 0,
             _ => ConversionStart.InitialClause(env, conversion.Clauses),

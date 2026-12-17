@@ -4,6 +4,7 @@
 using Meltype.Engine;
 using Meltype.Libraries.Chars;
 using Meltype.Notation;
+using Meltype.Rewriting;
 
 namespace Meltype.Composition;
 
@@ -27,6 +28,8 @@ internal static class ClauseResize
         // 動かさないときは区切りを動かしたことにしない (後から届いた答えを当て続ける)
         if (current.IsUnit || delta > 0 && next is Clause.Rewritten) return conversion;
         conversion = conversion with { Edits = conversion.Edits with { Resized = true } };
+        if (EditableLetters(current) && current.Kana!.Any(char.IsAsciiLetter) && (delta < 0 || EditableLetters(next)))
+            return ResizeLetters(conversion, env, clauses, selected, delta);
         if (Unmovable(current, next, delta)) return conversion;
 
         var currentReading = current.IsEnglish ? current.Kana! : current.Reading;
@@ -40,6 +43,28 @@ internal static class ClauseResize
         var boundary = delta > 0 ? Math.Min(kept + 1, reading.Length) : Math.Min(kept, currentReading.Length - 1);
         if (boundary == 0) return conversion;
         return Rebuild(input, conversion, env, clauses, selected, next is not null, reading, boundary);
+    }
+
+    private static bool EditableLetters(Clause? clause) =>
+        clause is Clause.English { RomajiKana: not null } && clause.Reading.All(char.IsAsciiLetter);
+
+    // ローマ字で読み切れない英単語は綴りを保って1文字ずつ動かす。保護区間は結合しない。
+    private static Conversion ResizeLetters(Conversion conversion, CompositionEnv env, List<Clause> clauses, int index, int delta)
+    {
+        var word = clauses[index].Reading;
+        var boundary = word.Length + delta;
+        if (boundary == 0) return conversion;
+        if (index + 1 < clauses.Count && EditableLetters(clauses[index + 1]))
+        {
+            word += clauses[index + 1].Reading;
+            clauses.RemoveAt(index + 1);
+        }
+        Clause Letters(string raw) => new Clause.English(raw,
+            ClauseCandidates.Distinct([raw, .. ClauseCandidates.EnglishCandidates(env, RewriteRules.Word(raw, env.Rewriting))]))
+            { Raw = raw, RomajiKana = raw };
+        clauses[index] = Letters(word[..boundary]);
+        if (boundary < word.Length) clauses.Insert(index + 1, Letters(word[boundary..]));
+        return conversion with { Clauses = clauses };
     }
 
     /// <summary>

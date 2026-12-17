@@ -44,6 +44,14 @@ internal static class MozcCandidateTests
         }
         Console.WriteLine("PASS: whole-reading goji homophones, unchanged automatic segmentation, bounded resize and reading validation");
     }
+    internal static byte[] TwoClauses(byte[] input) => input[1] switch
+    {
+        1 => N(1, 1),
+        3 => B(5, G(2, S(4, "日本"), S(6, "にほん")), G(2, S(4, "語学"), S(6, "ごがく")))
+            .Concat(B(14, B(2, S(4, "日本")))).ToArray(),
+        _ => [],
+    };
+
     internal static Func<byte[], byte[]> SingleClause(string reading, string text, params string[] alternatives) => input => input[1] switch
     {
         1 => N(1, 1),
