@@ -765,8 +765,8 @@ public sealed partial class KeyboardService : InputMethodService
 
     private int ReadLayout()
     {
-        var mode = _layoutPreferences?.GetInt("layout-mode", Kana12Layout) ?? Kana12Layout;
-        return mode is >= QwertyLayout and <= Kana12Layout ? mode : Kana12Layout;
+        var mode = _layoutPreferences?.GetInt("layout-mode", QwertyLayout) ?? QwertyLayout;
+        return mode is >= QwertyLayout and <= Kana12Layout ? mode : QwertyLayout;
     }
     private void ShowKeyboardSettings()
     {

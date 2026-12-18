@@ -380,6 +380,12 @@ internal static partial class CompositionText
 
     internal static void ReadLetter(TextReading state, TextEnv env, char c)
     {
+        if (c == ',' && state.Pending.Length == 0 && state.Units is [.., { Raw: "," }, { Raw: "," }])
+        {
+            state.Units.RemoveRange(state.Units.Count - 2, 2);
+            state.Units.Add(new CompositionUnit("…", ",,,"));
+            return;
+        }
         if (c == '/' && ReadEllipsis(state)) return;
         if (char.IsAsciiLetter(c)) ReadAsciiLetter(state, env, c);
         else ReadSymbolOrDigit(state, env, c);
@@ -540,6 +546,8 @@ internal static partial class CompositionText
         // (ff + BackSpace + uronto が っうろんと、nk + BackSpace + a が んあ になっていた: issue #1636)
         if (state.Pending.Length > 0) return 1;
         if (state.Units.Count == 0) return 0;
+        // コンマの3打目を取り消すと、元の2打に戻す。
+        if (state.Units[^1] is { Kana: "…", Raw: ",,," }) return 1;
         // 見えている最後の 1 音 (英字なら 1 文字) の分。単位 (nn|o・sha) とラティスの区切り (python|no・medals|ha) は揃うとは限らない。
         var length = state.KanaInput ? state.Units[^1].Raw.Length : CompositionText.TailLength(state, env);
         // 消す音を含む単位より前の単位は残す (子音の後ろまで打った っ: matcha + BackSpace は まっ)

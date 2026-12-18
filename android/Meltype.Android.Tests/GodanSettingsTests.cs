@@ -25,11 +25,22 @@ internal static class GodanSettingsTests
                 if (s.View?.Text != expected) throw new Exception("GODAN punctuation settings ignored: " + s.View?.Text);
                 s.GodanInput(display, direction); s.GodanInput(display, direction);
                 var typedMark = direction == GodanDirection.Down ? ',' : '.';
-                if (s.View?.Text != new string(typedMark, 3))
+                if (s.View?.Text != (typedMark == ',' ? "…" : "..."))
                     throw new Exception("Repeated GODAN punctuation changed the raw marks: " + s.View?.Text);
                 s.Key(0x08);
                 if (s.RawInput != new string(typedMark, 2)) throw new Exception("Repeated punctuation deletion lost characters");
             }
+        }
+        using (var f = new SessionFixture())
+        {
+            foreach (var c in "ka,,,") f.Session.Character(c);
+            if (f.Text != "か…" || !f.Session.Key(13) || f.Text != "か…") throw new Exception("QWERTY triple comma: " + f.Text);
+        }
+        using (var f = new SessionFixture())
+        {
+            f.Session.SetQwerty(false);
+            for (var i = 0; i < 3; i++) f.Session.Kana12Input(Kana12Keyboard.Rows[3][2]!, GodanDirection.Tap);
+            if (f.Text != "…") throw new Exception("Kana12 triple comma: " + f.Text);
         }
         var preferences = new InputPreferences { Comma = "、", Period = "。" };
         using var mixedFixture = new SessionFixture();

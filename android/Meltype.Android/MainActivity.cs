@@ -88,7 +88,12 @@ public sealed class MainActivity : Activity
         var layoutAdapter = new ArrayAdapter<string>(this,global::Android.Resource.Layout.SimpleSpinnerItem,new[]{"QWERTY","GODAN","かなフリック"});
         layoutAdapter.SetDropDownViewResource(global::Android.Resource.Layout.SimpleSpinnerDropDownItem);
         layoutChoice.Adapter = layoutAdapter;
-        var selectedLayout = Math.Clamp(layoutPreferences.GetInt("layout-mode",2),0,2);
+        int ReadLayout()
+        {
+            var mode = layoutPreferences.GetInt("layout-mode", 0);
+            return mode is 1 or 2 ? mode : 0;
+        }
+        var selectedLayout = ReadLayout();
         layoutChoice.SetSelection(selectedLayout);
         layoutChoice.ItemSelected += (_,e) =>
         {
@@ -238,7 +243,7 @@ public sealed class MainActivity : Activity
             try
             {
                 var settings = preferences.Current;
-                selectedLayout = Math.Clamp(layoutPreferences.GetInt("layout-mode", 2), 0, 2);
+                selectedLayout = ReadLayout();
                 if (layoutChoice.SelectedItemPosition != selectedLayout) layoutChoice.SetSelection(selectedLayout);
                 englishRow.Visibility = numbersRow.Visibility = selectedLayout == 2 ? ViewStates.Visible : ViewStates.Gone;
                 selectedHold = layoutPreferences.GetBoolean("repeat-characters", false) ? 1 : 0;

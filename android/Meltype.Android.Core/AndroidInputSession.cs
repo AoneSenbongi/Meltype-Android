@@ -278,7 +278,7 @@ public sealed class AndroidInputSession : IDisposable
         if (key.Action(direction) is not { } action) return;
         if (action.Kind == GodanActionKind.Brackets) { BeginBracketConversion(action.Input); return; }
         if (EditKana(action.Kind)) return;
-        if (action.Kind == GodanActionKind.Punctuation) { foreach (var c in action.Input) InputKanaOrKey(c, shift); return; }
+        if (action.Kind == GodanActionKind.Punctuation) { foreach (var c in action.Input) InputKanaOrKey(c == '、' ? ',' : c, shift); return; }
         var now = Environment.TickCount64;
         var order = direction == GodanDirection.Tap ? Kana12Keyboard.CycleOrder(key) : [];
         if (order.Length > 1 && ReferenceEquals(key, _cycleKey) && now - _cycleAt < 1200 && _cycleIndex + 1 < order.Length)
