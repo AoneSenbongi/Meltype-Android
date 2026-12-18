@@ -37,6 +37,18 @@ internal static class AnswerFixes
             var clause = clauses[i];
             var others = string.Concat(clauses.Where((_, k) => k != i).Select(c => c.Text));
             var preferred = context.ContextRule(clause.Reading, context.Surrounding + others + context.Following, clause.Text) ?? context.Learned(clause.Reading);
+            if (preferred is null)
+            {
+                var next = i + 1 < clauses.Count ? clauses[i + 1].Text : "";
+                var after = i + 2 < clauses.Count ? clauses[i + 2].Text : "";
+                var notation = Meltype.Composition.CounterNotation.Prefer(clauses[i].Reading, clauses[i].Text, next, after,
+                    i + 1 < clauses.Count ? clauses[i + 1].Reading : "");
+                if (i > 0 && clauses[i].Text.Length > 0 && clauses[i].Text[0] is '回' or '階' &&
+                    clauses[i - 1].Text.Length > 0 && clauses[i - 1].Text.All(char.IsAsciiDigit) &&
+                    Meltype.Composition.CounterNotation.FloorOrCount(clauses[i].Text + next + after) is char counter)
+                    notation = counter + clauses[i].Text[1..];
+                if (notation is not null && context.UserWords(clause.Reading).Count == 0) preferred = notation;
+            }
             // 変換エンジンは、文節が「から」だけだと記号 (～) にしてしまう。記号だけの変換結果は、ひらがなの後ろに回す。
             // ユーザー辞書・同梱の語句の記号 (なかてん → ・) はそのまま
             preferred ??= IsSymbolOnly(clause.Text) && clause.Reading.All(KanaChars.IsHiragana) && !context.UserWords(clause.Reading).Contains(clause.Text) ? clause.Reading : null;

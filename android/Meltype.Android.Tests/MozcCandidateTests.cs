@@ -5,6 +5,33 @@ internal static class MozcCandidateTests
 {
     public static void Run()
     {
+        var context = new Meltype.Engine.AnswerContext("", "", "", false, false,
+            (_, _, _) => null, _ => null, _ => Array.Empty<string>(), _ => false, (s, _) => s, _ => false);
+        void Check(string expected, params Meltype.Engine.ConversionClause[] parts)
+        {
+            var result = Meltype.Engine.AnswerFixes.Fix(parts, string.Concat(parts.Select(p => p.Reading)), "", context);
+            var actual = string.Concat(result.Select(p => p.Text));
+            if (actual != expected) throw new Exception($"counter: {actual} != {expected}");
+        }
+        Check("2回まで実行していいよ", new("に", "二"), new("かいまで", "回まで"), new("じっこうしていいよ", "実行していいよ"));
+        Check("2階まで上がる", new("にかいまで", "二回まで"), new("あがる", "上がる"));
+        Check("3回試す", new("さんかい", "三回"), new("ためす", "試す"));
+        Check("に回答する", new("に", "二"), new("かいとうする", "回答する"));
+        Check("12回", new Meltype.Engine.ConversionClause("じゅうにかい", "十二回"));
+        Check("1枚", new Meltype.Engine.ConversionClause("いちまい", "一枚"));
+        using (var counts = new SessionFixture(input => input[1] switch
+        {
+            1 => N(1, 1),
+            3 => B(5, G(2, S(4, "二"), S(6, "に")), G(2, S(4, "回まで"), S(6, "かいまで")),
+                G(2, S(4, "実行していいよ"), S(6, "じっこうしていいよ"))).Concat(B(14, B(2, S(4, "二")))).ToArray(),
+            _ => [],
+        }))
+        {
+            foreach (var c in "nikaimadejikkoushiteiiyo") counts.Session.Character(c);
+            if (!counts.WaitFor(() => counts.Text == "2回まで実行していいよ")) throw new Exception("counter live: " + counts.Text);
+            counts.Session.Key(0x0d);
+            if (counts.Text != "2回まで実行していいよ") throw new Exception("counter commit: " + counts.Text);
+        }
         foreach (var fault in new[] { "", "stalled", "reading" })
         {
             var shifts=0;
