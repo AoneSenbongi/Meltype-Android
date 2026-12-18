@@ -1,10 +1,94 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using Meltype.AndroidCore;
+using Meltype.Ime;
+using Meltype.Config;
 
 internal static class PersonalTypoLearningTests
 {
+    private static void Choices()
+    {
+        using var f = new SessionFixture(MozcCandidateTests.SingleClause("ごじ", "五時", "誤字"));
+        var s = f.Session;
+        s.SetPreferences(new() { LearningEnabled = true });
+        void Convert()
+        {
+            foreach (var c in "goji") s.Character(c);
+            s.Space(false);
+            if (!f.WaitFor(() => s.View?.Candidates.Contains("誤字") == true && s.View.Candidates.Contains("五時")))
+                throw new Exception("Missing candidates: " + s.View?.Text);
+        }
+        foreach (var choice in new[] { "誤字", "誤字", "誤字", "五時" })
+        {
+            Convert();
+            s.SelectCandidateText(choice, s.View!.Text, s.View.SelectedClause);
+            if (s.View != null || f.Edits.Last().Text != choice) throw new Exception("Wrong explicit choice");
+        }
+        LearningSaves.FlushAll();
+        var data = new LearningData(f.DirectoryPath);
+        if (data.History.Repeated("ごじ") != "誤字") throw new Exception("Missing repeated conversion after restart");
+        Convert();
+        if (s.View!.Text != "誤字") throw new Exception("One exception displaced three choices: " + s.View.Text);
+    }
+
+    private static void Boundaries()
+    {
+        using var f = new SessionFixture(MozcCandidateTests.TwoClauses);
+        var s = f.Session;
+        s.SetPreferences(new() { LearningEnabled = true });
+        for (int i = 0; i < 3; i++)
+        {
+            foreach (var c in "nihongogaku") s.Character(c);
+            if (!f.WaitFor(() => s.View?.Text == "日本語学" || s.View?.Text == "にほんごがく")) throw new Exception("Missing reading");
+            s.Key(0x25);
+            if (i < 2) s.Key(0x27, shift: true);
+            if (s.View?.Clauses is not [var first, var second] || first == "日本" || second == "語学")
+                throw new Exception($"Expected 日本語|学 after resize or recall: {i} {string.Join("|", s.View?.Clauses ?? [])}");
+            s.Key(13);
+        }
+        LearningSaves.FlushAll();
+        var data = new LearningData(f.DirectoryPath);
+        if (data.Boundaries.Repeated("にほんごがく") != "にほんご がく")
+            throw new Exception("Missing resized boundary after restart");
+        data.ForgetBoundary("にほんごがく");
+        if (data.ClauseBoundaries().Count != 0) throw new Exception("Failed to forget resize");
+    }
+
+    private static void Typos(bool enabled, bool sensitive)
+    {
+        using var f = new SessionFixture(field: () => new() { Traits = sensitive ? [Meltype.Ime.ImeTrait.Private] : [] });
+        var s = f.Session;
+        s.SetPreferences(new() { LearningEnabled = enabled });
+        for (int i = 0; i < 2; i++)
+        {
+            foreach (var c in "chinamoni") s.Character(c);
+            s.Key(8); s.Key(8);
+            foreach (var c in "mini") s.Character(c);
+            if (s.RawInput != "chinamini") throw new Exception("Unexpected edit: " + s.RawInput);
+            s.Key(13);
+            LearningSaves.FlushAll();
+            var data = new LearningData(f.DirectoryPath);
+            if (data.SpellingCorrections().Count != (enabled && !sensitive ? 1 : 0) ||
+                (data.Corrections.Repeated("chinamoni") != null) != (i == 1 && enabled && !sensitive))
+                throw new Exception("Learning threshold or privacy violation");
+        }
+        foreach (var c in "chinamoni") s.Character(c);
+        s.Space(false);
+        if ((s.RawInput == "chinamini") != (enabled && !sensitive)) throw new Exception("Typo learning: " + s.RawInput);
+    }
+
     public static void Run()
     {
+        var history = new Meltype.Learning.ConversionHistory(null);
+        for (int i = 0; i < 40; i++) history.Remember("はし", "橋", countChoice: true);
+        history.Remember("はし", "箸", countChoice: true);
+        if (history.Get("はし") != "橋") throw new Exception("Strong preference lost");
+        for (int i = 0; i < 20; i++) history.Remember("はし", "箸", countChoice: true);
+        if (history.Get("はし") != "箸") throw new Exception("Old preference never adapts");
+        Choices();
+        Boundaries();
+        Typos(true, false);
+        Typos(false, false);
+        Typos(true, true);
         using var fixture = new SessionFixture();
         foreach (var key in "chinamoni") fixture.Session.Character(key);
         fixture.Session.Reset();

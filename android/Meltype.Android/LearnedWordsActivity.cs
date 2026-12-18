@@ -15,9 +15,9 @@ namespace Meltype.Mobile;
 public sealed class LearnedWordsActivity : Activity
 {
     private sealed record Entry(string Word, string Details, Action<LearningData> Forget);
-    private static readonly string[] Categories = ["英語・日本語の判定", "選び直した変換", "予測語句"];
+    private static readonly string[] Categories = ["英語・日本語の判定", "選び直した変換", "予測語句", "文節の区切り", "ローマ字の訂正"];
     private LearningData? _data;
-    private Entry[][] _entries = [[], [], []];
+    private Entry[][] _entries = [[], [], [], [], []];
     private Entry[] _shown = [];
     private Spinner _category = null!;
     private EditText _search = null!;
@@ -108,6 +108,10 @@ public sealed class LearnedWordsActivity : Activity
                         data => data.ForgetConversion(word.Reading))).ToArray(),
                     _data.Predictions().Select(word => new Entry(word.Text, word.Reading,
                         data => { data.ForgetPrediction(word.Reading, word.Text); })).ToArray(),
+                    _data.ClauseBoundaries().Select(word => new Entry(word.Text.Replace(" ", "｜"), word.Reading,
+                        data => data.ForgetBoundary(word.Reading))).ToArray(),
+                    _data.SpellingCorrections().Select(word => new Entry(word.Text, word.Reading,
+                        data => data.ForgetCorrection(word.Reading))).ToArray(),
                 ];
                 return (entries, message);
             });

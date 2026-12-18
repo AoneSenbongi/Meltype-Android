@@ -137,7 +137,12 @@ internal static class ClauseResize
     private static Clause Reconvert(CompositionInput input, List<Clause> clauses, Conversion conversion, CompositionEnv env, int index, string reading)
     {
         var before = string.Concat(clauses.Take(index).Select(c => conversion.Chosen(c).Text));
-        var (converted, zenzai) = EngineClauses.ConvertWithAttribution(env, reading, EngineClauses.SegmentBefore(env, before), ZenzaiUse.Prefer);
+        return Reconvert(input, env, EngineClauses.SegmentBefore(env, before), reading);
+    }
+
+    internal static Clause Reconvert(CompositionInput input, CompositionEnv env, string before, string reading)
+    {
+        var (converted, zenzai) = EngineClauses.ConvertWithAttribution(env, reading, before, ZenzaiUse.Prefer);
         Clause clause = new Clause.Japanese(reading, ClauseCandidates.CandidateList(env, reading, inContext: null, standalone: converted))
         {
             EngineAnswer = converted,

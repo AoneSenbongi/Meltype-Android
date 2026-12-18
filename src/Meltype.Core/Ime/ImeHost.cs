@@ -149,6 +149,51 @@ public sealed class ImeHost
         return correction is { } fix ? (fix.Kana, true) : null;
     }
 
+    private static bool OneEdit(string a, string b)
+    {
+        if (a.Length < b.Length) return OneEdit(b, a);
+        if (a == b || a.Length - b.Length > 1) return false;
+        int i = 0;
+        while (i < b.Length && a[i] == b[i]) i++;
+        if (a.Length > b.Length) return a.AsSpan(i + 1).SequenceEqual(b.AsSpan(i));
+        return a.AsSpan(i + 1).SequenceEqual(b.AsSpan(i + 1)) ||
+            i + 1 < b.Length && a[i] == b[i + 1] && a[i + 1] == b[i] &&
+            a.AsSpan(i + 2).SequenceEqual(b.AsSpan(i + 2));
+    }
+
+    internal bool CanLearnCorrection(string wrong, string right, string instance = "")
+    {
+        if (wrong.Length is < 4 or > 32 || right.Length is < 4 or > 32 ||
+            !wrong.All(char.IsAsciiLetterLower) || !right.All(char.IsAsciiLetterLower) || !OneEdit(wrong, right) ||
+            !_sessions.TryGetValue(instance, out var session) ||
+            session.Composition.Scene is not CompositionScene.WithInput { Input: var input } ||
+            input.Reconversion != null || input.ModeByKey || input.Text.Caret != null ||
+            input.Text.Mode != DisplayMode.Auto || CompositionPredictions.SelectedPrediction(input) != null) return false;
+        var env = ImeSession.Env(session, new ImeEnv(_environment, _parts, _settings()));
+        if (!CompositionLifecycle.Learning(session.Composition, input, env)) return false;
+        var words = env.Detector.Words;
+        var learned = CompositionText.LearnedLanguages(env);
+        bool KnownEnglish(string raw) => words.IsKnownEnglishWord(learned, raw) || env.Services.UserDictionary?.Lookup(raw).Count > 0;
+        if (KnownEnglish(wrong) || KnownEnglish(right)) return false;
+        var mistaken = words.Romaji.ConvertLenient(wrong, final: true);
+        var corrected = words.Romaji.ConvertLenient(right, final: true);
+        return mistaken != corrected && corrected.All(KanaChars.IsHiraganaOrLongMark) &&
+            env.Services.UserDictionary?.Lookup(mistaken).Count is not > 0 &&
+            !ZenzTypos.Value.IsKnownReading(mistaken) && ZenzTypos.Value.IsKnownReading(corrected);
+    }
+
+    internal ImeOutput? CorrectSpelling(string wrong, string right, string instance = "") =>
+        EditLocalComposition(instance, (state, _) =>
+        {
+            if (state.Scene is not CompositionScene.Typing { Input: var input } || input.Text.TypedRaw != wrong) return false;
+            CompositionLifecycle.UpdateInput(state, input, input with
+            {
+                Text = input.Text with { Keys = [.. right.Select(c => new TypedKey.Letter(c))] },
+                Predictions = null
+            });
+            return true;
+        });
+
     internal string? AmbiguousReading(string raw, string instance = "")
     {
         if (raw.Length is < 3 or > 24 || !raw.All(char.IsAsciiLetterLower) ||
@@ -210,7 +255,9 @@ public sealed class ImeHost
         if (!_sessions.TryGetValue(instance, out var session) ||
             session.Composition.Scene is not CompositionScene.Converting { Conversion: var conversion } ||
             conversion.SelectedClause is not { Clause: Clause.Japanese clause, Edit.Choice: null } chosen ||
-            _parts.Services.UserDictionary?.Lookup(clause.Reading).Contains(chosen.Text) == true) return null;
+            _parts.Services.UserDictionary?.Lookup(clause.Reading).Contains(chosen.Text) == true ||
+            (_settings().LearningEnabled && !ImeFields.ForbidsLearning(session.Field) &&
+             _parts.Services.History?.Repeated(clause.Reading) == chosen.Text)) return null;
         var parts = conversion.ChosenClauses;
         return (string.Concat(parts.Take(conversion.Selected).Select(c => c.Text)),
             string.Concat(parts.Skip(conversion.Selected + 1).Select(c => c.Text)));

@@ -250,7 +250,8 @@ internal static class CompositionCommit
     {
         if (CompositionLifecycle.Learning(state, input, env))
             env.Output.Learned.Add(new LearningEffect.Clauses([.. clauses.SelectMany(Clause.SplitRewritten)],
-                CompositionText.LearningContext(env), CompositionOutput.Before(env)));
+                CompositionText.LearningContext(env), CompositionOutput.Before(env),
+                state.Scene is CompositionScene.Converting { Conversion.Edits.Resized: true }));
     }
 
     /// <summary>予測変換の候補を確定する。日本語なら覚え直して、次からより前に出す。</summary>

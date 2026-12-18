@@ -17,6 +17,9 @@ public sealed class LearningData(string dataDirectory)
 {
     internal ConversionHistory History { get; } = new(Path.Combine(dataDirectory, "conversions.json"));
 
+    internal ConversionHistory Boundaries { get; } = new(Path.Combine(dataDirectory, "boundaries.json"));
+    internal ConversionHistory Corrections { get; } = new(Path.Combine(dataDirectory, "corrections.json"));
+
     internal LanguageMemory LanguageMemory { get; } = new(Path.Combine(dataDirectory, "languages.json"));
 
     internal PhraseHistory Phrases { get; } = new(Path.Combine(dataDirectory, "phrases.txt"));
@@ -68,6 +71,21 @@ public sealed class LearningData(string dataDirectory)
         History.Forget(reading);
     }
 
+    public IReadOnlyList<(string Reading, string Text, DateTime Used)> ClauseBoundaries()
+    {
+        Refresh();
+        return Boundaries.Entries();
+    }
+
+    public IReadOnlyList<(string Reading, string Text, DateTime Used)> SpellingCorrections()
+    {
+        Refresh();
+        return Corrections.Entries();
+    }
+
+    public void ForgetBoundary(string reading) { Refresh(); Boundaries.Forget(reading); }
+    public void ForgetCorrection(string reading) { Refresh(); Corrections.Forget(reading); }
+
     /// <summary>確定した語句から覚えた予測候補。</summary>
     public IReadOnlyList<(string Reading, string Text)> Predictions()
     {
@@ -89,7 +107,7 @@ public sealed class LearningData(string dataDirectory)
     public int ForgetSince(DateTime sinceUtc)
     {
         Refresh();
-        return History.ForgetSince(sinceUtc) + LanguageMemory.ForgetSince(sinceUtc) + Phrases.ForgetSince(sinceUtc);
+        return History.ForgetSince(sinceUtc) + Boundaries.ForgetSince(sinceUtc) + Corrections.ForgetSince(sinceUtc) + LanguageMemory.ForgetSince(sinceUtc) + Phrases.ForgetSince(sinceUtc);
     }
 
     /// <summary>学習データをすべて消す。ユーザー辞書と設定は消さない。</summary>
@@ -97,6 +115,8 @@ public sealed class LearningData(string dataDirectory)
     {
         Refresh();
         History.Clear();
+        Boundaries.Clear();
+        Corrections.Clear();
         LanguageMemory.Clear();
         Phrases.Clear();
         Translations.Clear();
@@ -112,6 +132,8 @@ public sealed class LearningData(string dataDirectory)
     internal void Refresh()
     {
         History.Refresh();
+        Boundaries.Refresh();
+        Corrections.Refresh();
         LanguageMemory.Refresh();
         Phrases.Refresh();
         Translations.Refresh();

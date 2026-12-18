@@ -153,6 +153,20 @@ internal static class EngineClauses
     /// <summary>日本語のかなを変換エンジンで文節に区切って変換し、変換エンジンの答えを直す (<see cref="AnswerFixes.Fix"/>)。</summary>
     private static List<Clause> ConvertWithEngine(CompositionInput input, CompositionEnv env, string kana, bool afterEnglish, string before, ZenzaiUse zenzai, char? following = null)
     {
+        if (env.Settings.LearningEnabled && !CompositionLifecycle.IsPrivate(input, env) &&
+            env.Services.Boundaries?.Repeated(kana) is { } saved &&
+            saved.Split(' ') is { Length: >= 1 and <= 8 } partsSaved && partsSaved.All(p => p.Length > 0) &&
+            string.Concat(partsSaved) == kana && env.Services.UserDictionary?.Lookup(kana).Count is not > 0)
+        {
+            var restored = new List<Clause>();
+            foreach (var part in partsSaved)
+            {
+                var clause = ClauseResize.Reconvert(input, env, before, part);
+                restored.Add(clause);
+                before += clause.First;
+            }
+            return restored;
+        }
         var result = Engine(env, kana, before, zenzai, following);
         IReadOnlyList<ConversionClause> parts = result ?? [.. SplitAtMarks(new ConversionClause(kana, kana))];
         var context = new AnswerContext(EngineClauses.CueBefore(env) + EnglishInComposition(input, env), env.Context().FollowingText ?? "", env.Context().PrecedingText ?? "", afterEnglish, TypedLetterOrDigit(input),

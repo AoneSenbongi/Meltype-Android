@@ -112,6 +112,7 @@ internal sealed class ConversionHistory
     {
         public string Text { get; set; } = "";
         public DateTime Used { get; set; }
+        public Dictionary<string, int>? Votes { get; set; }
     }
 
     /// <summary>
@@ -190,12 +191,31 @@ internal sealed class ConversionHistory
         lock (_gate) return _entries.TryGetValue(reading, out var entry) ? entry.Text : null;
     }
 
-    public void Remember(string reading, string text)
+    internal string? Repeated(string reading)
+    {
+        lock (_gate)
+            return _entries.TryGetValue(reading, out var e) && e.Votes?.GetValueOrDefault(e.Text) >= 2 ? e.Text : null;
+    }
+
+    public void Remember(string reading, string text, bool countChoice = false)
     {
         if (reading.Length == 0 || text.Length == 0) return;
         lock (_gate)
         {
-            _entries[reading] = new Entry { Text = text, Used = DateTime.UtcNow };
+            Dictionary<string, int>? votes = null;
+            if (countChoice)
+            {
+                // 古い版の最後の選択も1票として引き継ぐ。長く使っても新しい好みに移れるようにする。
+                votes = _entries.TryGetValue(reading, out var old)
+                    ? old.Votes ?? new() { [old.Text] = 1 } : new();
+                if (votes.Values.Any(n => n >= 16))
+                    foreach (var key in votes.Keys.ToArray()) votes[key] = Math.Clamp(votes[key] / 2, 0, 8);
+                votes[text] = Math.Max(0, votes.GetValueOrDefault(text)) + 1;
+                var best = votes.MaxBy(pair => pair.Value);
+                if (best.Value > votes[text]) text = best.Key;
+                if (votes.Count > 8) votes.Remove(votes.Where(p => p.Key != text).MinBy(p => p.Value).Key);
+            }
+            _entries[reading] = new Entry { Text = text, Used = DateTime.UtcNow, Votes = votes };
             if (_entries.Count > MaxEntries)
             {
                 foreach (var old in _entries.OrderBy(e => e.Value.Used).Take(_entries.Count - MaxEntries * 9 / 10).Select(e => e.Key).ToList())

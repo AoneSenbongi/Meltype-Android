@@ -4,6 +4,7 @@ using Meltype.Config;
 using Meltype.Dictionary;
 using Meltype.Engine;
 using Meltype.Ime;
+using Meltype.Input;
 
 namespace Meltype.AndroidCore;
 
@@ -17,6 +18,7 @@ public sealed class AndroidCoreHost : IDisposable
     private readonly Action<Action> _dispatch;
     private string? _before, _after;
     private bool _disposed;
+    private string? _beforeDeletion;
     private int _conversionRefreshQueued;
     private InputPreferences? _preferences;
     private Settings? _baseSettings, _androidSettings;
@@ -73,6 +75,7 @@ public sealed class AndroidCoreHost : IDisposable
     public void SetPreferences(InputPreferences preferences)
     {
         if (_preferences == preferences) return;
+        _beforeDeletion = null;
         _preferences = preferences;
         _androidSettings = null;
     }
@@ -99,6 +102,7 @@ public sealed class AndroidCoreHost : IDisposable
         lock (_gate)
         {
             if (Last?.Result.View is not null) Send(new ImeEvent.CommitRequested());
+            _beforeDeletion = null;
             _host.CloseAll();
             _host = CreateHost();
             Last = null;
@@ -125,7 +129,29 @@ public sealed class AndroidCoreHost : IDisposable
         lock (_gate)
         {
             var withFacts = e with { Field = e.Field ?? new ImeField { Before = _before, After = _after, Composing = Last?.Result.View is not null, Traits = [] } };
+            var allowed = _preferences?.LearningEnabled == true &&
+                !withFacts.Field!.Traits.Any(t => t is ImeTrait.Private or ImeTrait.Email or ImeTrait.Numeric or ImeTrait.Password);
+            if (!allowed || e is ImeEvent.KeyPressed { Key.Vk: VirtualKeys.Escape }) _beforeDeletion = null;
+            if (allowed && e is ImeEvent.KeyPressed { Key.Vk: VirtualKeys.Back } && Last?.Result.View is { Converting: false, CaretBack: 0 })
+            {
+                var raw = RawInput;
+                if (raw.Length is >= 4 and <= 32 && raw.All(char.IsAsciiLetterLower)) _beforeDeletion ??= raw;
+            }
+            if (allowed && e is ImeEvent.KeyPressed { Key: { Shift: false } key } &&
+                (key.Vk == VirtualKeys.Space || key.Ch == ' ') && _beforeDeletion == null &&
+                RawInput is { Length: >= 4 and <= 32 } typed && _runtime.Learning.Corrections.Repeated(typed) is { } fix &&
+                _host.CanLearnCorrection(typed, fix))
+                _host.CorrectSpelling(typed, fix);
+
+            // 削除や変換開始だけでは学習しない。本人が訂正した同じ入力の確定を待つ。
+            var wrong = _beforeDeletion;
+            var corrected = wrong != null && e is ImeEvent.CommittedByApp or ImeEvent.CandidateClicked or
+                ImeEvent.CommitRequested or ImeEvent.KeyPressed { Key.Vk: VirtualKeys.Return } ? RawInput : null;
+            var learn = wrong != null && corrected != null && _host.CanLearnCorrection(wrong, corrected);
             Last = _host.Handle(withFacts);
+            if (learn && Last.Result.View == null && (Last.Result.Commits.Count > 0 || !string.IsNullOrEmpty(committedText)))
+                _runtime.Learning.Corrections.Remember(wrong!, corrected!, countChoice: true);
+            if (Last.Result.View == null || Last.Result.Commits.Count > 0) _beforeDeletion = null;
             Output(committedText is null ? Last.Result.Commits : [new TextEdit(0, committedText)], Last.Result.View);
             return Last;
         }

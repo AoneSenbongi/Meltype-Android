@@ -104,6 +104,16 @@ internal sealed partial class CompositionLearning(CompositionServices services, 
         }
     }
 
+    internal void LearnBoundaries(IReadOnlyList<ChosenClause> clauses)
+    {
+        if (services.Boundaries == null || clauses.Count is 0 or > 8 ||
+            clauses.Any(c => c.Clause is not Clause.Japanese || !Learnable(c) || c.Reading.Length == 0)) return;
+        var parts = clauses.Select(c => c.Reading).ToArray();
+        var kana = string.Concat(parts);
+        if (kana.Length is >= 3 and <= 32 && kana.All(Meltype.Libraries.Chars.KanaChars.IsHiraganaOrLongMark))
+            services.Boundaries.Remember(kana, string.Join(" ", parts), countChoice: true);
+    }
+
     private void LearnConversions(IReadOnlyList<ChosenClause> clauses)
     {
         if (services.History is not { } history) return;
@@ -114,7 +124,7 @@ internal sealed partial class CompositionLearning(CompositionServices services, 
             // 英訳は上で英訳の記録に入れた (ここで覚えると次から 1 番目に出てしまう)。
             if (clause.Translations.Contains(clause.Text)) continue;
             if (!Learnable(clause)) continue;
-            history.Remember(clause.Reading, clause.Text);
+            history.Remember(clause.Reading, clause.Text, countChoice: true);
         }
     }
 
@@ -175,9 +185,13 @@ internal abstract record LearningEffect
     public abstract void Apply(CompositionLearning learning);
 
     /// <summary>確定した文節 (<see cref="CompositionLearning.Learn"/>)。</summary>
-    public sealed record Clauses(IReadOnlyList<ChosenClause> Chosen, bool? Context, string? Before = null) : LearningEffect
+    public sealed record Clauses(IReadOnlyList<ChosenClause> Chosen, bool? Context, string? Before = null, bool Resized = false) : LearningEffect
     {
-        public override void Apply(CompositionLearning learning) => learning.Learn(Chosen, Context, Before);
+        public override void Apply(CompositionLearning learning)
+        {
+            learning.Learn(Chosen, Context, Before);
+            if (Resized) learning.LearnBoundaries(Chosen);
+        }
     }
 
     /// <summary>入力全体をかなの形にして確定した読み (<see cref="CompositionLearning.LearnKana"/>)。</summary>

@@ -20,6 +20,7 @@ internal sealed record CompositionServices
     public ContextRules? ContextRules { get; init; }
 
     /// <summary>ユーザーが選び直した変換の記録 (次から最初の候補にする)。</summary>
+    public ConversionHistory? Boundaries { get; init; }
     public ConversionHistory? History { get; init; }
 
     /// <summary>
@@ -64,5 +65,5 @@ internal sealed record CompositionServices
     public Action<string?, IReadOnlyList<(string Reading, string Text)>>? LearnEngine { get; init; }
 
     /// <summary>学習データを除いたもの (設定「ユーザー学習を使う」が OFF のとき)。学習データを足したら、ここでも除く。</summary>
-    public CompositionServices WithoutLearning() => this with { History = null, TranslationHistory = null, UtilityFormats = null, Languages = null, FieldModes = null, Predictor = Predictor?.WithoutLearning(), LearnEngine = null };
+    public CompositionServices WithoutLearning() => this with { History = null, Boundaries = null, TranslationHistory = null, UtilityFormats = null, Languages = null, FieldModes = null, Predictor = Predictor?.WithoutLearning(), LearnEngine = null };
 }
