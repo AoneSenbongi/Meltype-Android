@@ -266,7 +266,7 @@ internal static partial class CompositionText
     /// <summary>打ったものを読んだ単位が同じになる値か (入力の始めに決まる flag が同じ)。</summary>
     private static bool SameInput(CompositionTextState a, CompositionTextState b) =>
         (a.Options.KanaInput, a.Options.SlashAtStart, a.Options.Symbols, a.SuggestionAccepted) == (b.Options.KanaInput, b.Options.SlashAtStart, b.Options.Symbols, b.SuggestionAccepted) &&
-        a.Settled == b.Settled;
+        a.Settled == b.Settled && a.LanguageHint == b.LanguageHint;
 
     /// <summary>区間分けの控え。Reasons は区切りを選んだ理由 (確定のログ用)。</summary>
     private sealed record SegmentsReading(LanguageMemory? Memory, IReadOnlyList<CompositionSegment> Segments, List<Func<string>> Reasons);

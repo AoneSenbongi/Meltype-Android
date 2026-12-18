@@ -5,8 +5,38 @@ using Meltype.Composition;
 
 internal static class NazunaRankingLogTests
 {
+    private static void Language(bool english)
+    {
+        var updates = new ConcurrentQueue<Action>();
+        using var f = new SessionFixture();
+        var text = "";
+        var applied = false;
+        using var s = new AndroidInputSession(Path.Combine(f.DirectoryPath, "language"),
+            MozcCandidateTests.SingleClause("さけ", "酒"), (edits, view) => text = view?.Text ?? edits.LastOrDefault().Text ?? "",
+            field: () => new() { Before = english ? "for the " : "冷たい" }, dispatch: updates.Enqueue)
+        {
+            Nazuna = new AndroidNazunaReview((prompt, options, _) =>
+            {
+                if (options is not ["sake", "酒"]) return Task.FromResult<double[]?>(null);
+                return Task.FromResult<double[]?>(prompt.EndsWith("for the ") ? [10, 0] : [0, 10]);
+            }, action => updates.Enqueue(() => { action(); applied = true; }))
+        };
+        s.SetPreferences(new() { LearningEnabled = false, LocalNazuna = true });
+        foreach (var c in "sake") s.Character(c);
+        if (!SpinWait.SpinUntil(() =>
+        {
+            while (updates.TryDequeue(out var action)) action();
+            return applied && text == (english ? "sake" : "酒");
+        }, 4000)) throw new Exception("No language review: " + text);
+        var expected = english ? "sake" : "酒";
+        if (s.RawInput != "sake" || text != expected || !s.Key(13) || text != expected)
+            throw new Exception($"Language selection: {text} expected {expected}");
+    }
+
     public static void Run()
     {
+        Language(true);
+        Language(false);
         var view = new CompositionView("駐車", ["駐車", "注射"], 0, true, "");
         var changesBefore = NazunaChangeLog.Recent().Length;
         var updates = new ConcurrentQueue<Action>();

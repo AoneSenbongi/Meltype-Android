@@ -65,6 +65,8 @@ internal abstract record TypedKey
 internal sealed record CompositionTextState
 {
     public ImmutableList<TypedKey> Keys { get; init; } = [];
+    // 入力を編集した時点で端末内モデルの判定を無効にする。
+    public (ImmutableList<TypedKey> Keys, bool English)? LanguageHint { get; init; }
 
     /// <summary>
     /// 読みの途中を直している間の、カーソルの位置 (前にある打った要素の数。Esc でひらがなに戻してから ← で動かした)。直していなければ null。

@@ -13,7 +13,8 @@ public sealed class AndroidInputSession : IDisposable
     private readonly Func<ImeField> _field;
     private readonly Action<IReadOnlyList<TextEdit>, CompositionView?> _output;
     private readonly AndroidZenzReview? _zenz;
-    private readonly AndroidNazunaReview? _nazuna;
+    internal AndroidNazunaReview? Nazuna { get; init; }
+    private readonly AndroidMozcConverter _languageConverter;
     private readonly AndroidZenzReview? _nazunaTypo;
     private readonly Func<bool> _zenzAllowed;
     private readonly TouchInputHistory _touchInput = new();
@@ -31,6 +32,7 @@ public sealed class AndroidInputSession : IDisposable
         Action<Action>? dispatch = null, Func<string?>? clipboard = null,
         IContextEvaluator? zenz = null, Func<bool>? zenzAllowed = null, Action<string>? zenzDiagnostic = null, NativeZenzEvaluator? nazuna = null)
     {
+        _languageConverter = new AndroidMozcConverter(mozcTransport, learning: false);
         _field = field ?? (() => new ImeField());
         _output = output;
         _zenzAllowed = zenzAllowed ?? (() => !_field().Traits.Contains(ImeTrait.Private));
@@ -39,7 +41,7 @@ public sealed class AndroidInputSession : IDisposable
                 dispatch, PublishCorrection, zenzDiagnostic);
         if (nazuna is not null && dispatch is not null)
         {
-            _nazuna = new AndroidNazunaReview(nazuna.ScoreProseAsync, dispatch, nazuna);
+            Nazuna = new AndroidNazunaReview(nazuna.ScoreProseAsync, dispatch, nazuna);
             _nazunaTypo = new AndroidZenzReview(new NazunaTypoEvaluator(nazuna),
                 new AndroidMozcConverter(mozcTransport, learning: false),
                 dispatch, PublishCorrection, null, NazunaChangeLog.RecordCorrection);
@@ -79,6 +81,18 @@ public sealed class AndroidInputSession : IDisposable
             }
             correction.Observe(RawInput, view, proposal, field.Before, field.After);
         }
+        if (Nazuna != null && _preferences.LocalNazuna && _zenzAllowed() && !English && !_katakana &&
+            _brackets == null && view is { Converting: false, SelectedPrediction: < 0 })
+        {
+            var context = _field();
+            var raw = RawInput;
+            if (!context.Traits.Any(t => t is ImeTrait.Private or ImeTrait.Password or ImeTrait.Email or ImeTrait.Numeric) &&
+                (!string.IsNullOrWhiteSpace(context.Before) || !string.IsNullOrWhiteSpace(context.After)) &&
+                _host.AmbiguousReading(raw) is { } kana)
+                _ = Nazuna.CompareLanguage(raw, kana, context.Before ?? "", context.After ?? "", _languageConverter,
+                    english => _preferences.LocalNazuna && _zenzAllowed() && !English && RawInput == raw &&
+                        _field().Before == context.Before && _field().After == context.After && _host.ApplyLanguage(raw, english));
+        }
         if (_brackets is null) _output(edits, ActiveCorrection?.Present(view) ?? view);
     }
     public string RawInput => _host.RawInput;
@@ -94,18 +108,18 @@ public sealed class AndroidInputSession : IDisposable
 
     private ImeOutput Send(ImeEvent e)
     {
-        _nazuna?.Cancel();
+        Nazuna?.Cancel();
         return _host.Send(e with { Field = _field() });
     }
 
     private void RankNazuna(CompositionView? view)
     {
-        if (_nazuna is null || !_preferences.LocalNazuna || !_zenzAllowed() || English ||
+        if (Nazuna is null || !_preferences.LocalNazuna || !_zenzAllowed() || English ||
             view is not { Converting: true, SelectedIndex: 0 } ||
             _host.NazunaContext() is not { } context) return;
         var field = _field();
         if (field.Traits.Any(t => t is ImeTrait.Password or ImeTrait.Email or ImeTrait.Numeric)) return;
-        _nazuna.Start(view, (field.Before ?? "") + context.Before, context.After + field.After,
+        Nazuna.Start(view, (field.Before ?? "") + context.Before, context.After + field.After,
             () => _preferences.LocalNazuna && _zenzAllowed() && CoreView is { Converting: true } current &&
                 current.Text == view.Text && current.SelectedClause == view.SelectedClause &&
                 current.SelectedIndex == view.SelectedIndex && current.Candidates.SequenceEqual(view.Candidates),
@@ -118,7 +132,7 @@ public sealed class AndroidInputSession : IDisposable
         _brackets = null;
         _zenz?.Reset();
         _nazunaTypo?.Reset();
-        _nazuna?.Cancel();
+        Nazuna?.Cancel();
         _touchInput.Clear();
         _cycleKey = null;
         _katakana = false;
@@ -130,7 +144,7 @@ public sealed class AndroidInputSession : IDisposable
         if (_preferences.ZenzEnabled != preferences.ZenzEnabled) _zenz?.Reset();
         if (_preferences.LocalNazuna != preferences.LocalNazuna)
         {
-            _nazuna?.Cancel();
+            Nazuna?.Cancel();
             _nazunaTypo?.Reset();
         }
         _preferences = preferences;
@@ -199,7 +213,7 @@ public sealed class AndroidInputSession : IDisposable
     }
     public bool Key(int code, char? character = null, bool shift = false)
     {
-        _nazuna?.Cancel();
+        Nazuna?.Cancel();
         if (code != 0) _touchInput.Clear();
         if (_brackets is { } view)
         {
@@ -385,7 +399,7 @@ public sealed class AndroidInputSession : IDisposable
     {
         _zenz?.Dispose();
         _nazunaTypo?.Dispose();
-        _nazuna?.Dispose();
+        Nazuna?.Dispose();
         _host.Dispose();
     }
 }

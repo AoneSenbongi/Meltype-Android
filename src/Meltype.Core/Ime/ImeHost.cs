@@ -149,6 +149,36 @@ public sealed class ImeHost
         return correction is { } fix ? (fix.Kana, true) : null;
     }
 
+    internal string? AmbiguousReading(string raw, string instance = "")
+    {
+        if (raw.Length is < 3 or > 24 || !raw.All(char.IsAsciiLetterLower) ||
+            !_sessions.TryGetValue(instance, out var session) ||
+            session.Composition.Scene is not CompositionScene.Typing { Input: var input } ||
+            input.ModeByKey || input.Reconversion is not null || CompositionPredictions.SelectedPrediction(input) != null ||
+            input.Text is not { Mode: DisplayMode.Auto, Caret: null, Settled: null } text ||
+            text.LanguageHint?.Keys == text.Keys || text.TypedRaw != raw) return null;
+        var settings = _settings();
+        if (!settings.AutoDetection) return null;
+        var env = ImeSession.Env(session, new ImeEnv(_environment, _parts, settings));
+        var learned = CompositionText.LearnedLanguages(env);
+        if (learned.Get(raw) != null || !env.Detector.Words.IsKnownEnglishWord(learned, raw)) return null;
+        var kana = CompositionText.AllKana(CompositionText.Read(text, env), env, final: true);
+        if (kana.Length < 2 || !kana.All(KanaChars.IsHiraganaOrLongMark) ||
+            env.Services.UserDictionary?.Lookup(raw).Count > 0 || env.Services.UserDictionary?.Lookup(kana).Count > 0) return null;
+        return kana;
+    }
+
+    internal ImeOutput? ApplyLanguage(string raw, bool english, string instance = "") =>
+        AmbiguousReading(raw, instance) == null ? null : EditLocalComposition(instance, (state, _) =>
+        {
+            if (state.Scene is not CompositionScene.Typing { Input: var input }) return false;
+            CompositionLifecycle.UpdateInput(state, input, input with
+            {
+                Text = input.Text with { LanguageHint = (input.Text.Keys, english) }, Predictions = null
+            });
+            return true;
+        });
+
     public string? NazunaTypoReading(string instance = "")
     {
         var raw = RawInput(instance);

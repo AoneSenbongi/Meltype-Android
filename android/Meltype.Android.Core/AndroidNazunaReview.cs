@@ -10,6 +10,30 @@ internal sealed class AndroidNazunaReview(
     private CancellationTokenSource? _pending;
     private bool _ranking;
 
+    public async Task CompareLanguage(string raw, string kana, string left, string right,
+        AndroidMozcConverter converter, Func<bool, bool> apply)
+    {
+        Cancel();
+        _pending = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        var token = _pending.Token;
+        try
+        {
+            await Task.Delay(180, token).ConfigureAwait(false);
+            var japanese = converter.Convert(kana) ?? kana;
+            token.ThrowIfCancellationRequested();
+            if (japanese == raw || japanese.Any(char.IsControl)) return;
+            var (prompt, options) = Prose(left, right, [raw, japanese]);
+            var scores = await score(prompt, options, token).ConfigureAwait(false);
+            Complete(token, () =>
+            {
+                if (scores is not [var en, var ja] || !double.IsFinite(en - ja) || Math.Abs(en - ja) < 2) return "英日判定を維持";
+                return apply(en > ja) ? (en > ja ? "文脈から英語を選択" : "文脈から日本語を選択") : "英日判定を破棄";
+            });
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { Meltype.Diagnostics.Log.Warn("英日判定に失敗: " + ex.GetType().Name); }
+    }
+
     public void Start(CompositionView view, string left, string right,
         Func<bool> stillCurrent, Func<int[], bool> apply)
     {

@@ -105,6 +105,11 @@ internal static partial class CompositionText
     /// </summary>
     private static IReadOnlyList<IReadOnlyList<CompositionSegment>> ComputeSegments(TextReading state, TextEnv env, List<Func<string>> reasons, int count = 1)
     {
+        if (state.State is { Mode: DisplayMode.Auto, Caret: null, LanguageHint: { } hint } text && hint.Keys == text.Keys)
+        {
+            reasons.Add(() => hint.English ? "文脈から英単語と判定" : "文脈から日本語と判定");
+            return hint.English ? [[new CompositionSegment(true, "", text.TypedRaw)]] : [AllJapaneseSegments(state, env)];
+        }
         if (CompositionText.IsNameInEnglishSentence(state, env))
         {
             reasons.Add(() => "名前を紹介する英文の続きなので英字のまま");

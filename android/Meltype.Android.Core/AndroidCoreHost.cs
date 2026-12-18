@@ -48,6 +48,8 @@ public sealed class AndroidCoreHost : IDisposable
     public ImeOutput? Last { get; private set; }
     public string RawInput => _host.RawInput();
     public (string Reading, bool Typo)? ZenzReading() => _host.ZenzReading();
+    internal string? AmbiguousReading(string raw) => _host.AmbiguousReading(raw);
+    internal bool ApplyLanguage(string raw, bool english) => ApplyLocalEdit(() => _host.ApplyLanguage(raw, english));
     public string? NazunaTypoReading() => _host.NazunaTypoReading();
     public bool ApplyNazunaTypoReading(string raw, string reading) => ApplyLocalEdit(() => _host.ApplyNazunaTypoReading(raw, reading));
     public (string Before, string After)? NazunaContext() => _host.NazunaContext();

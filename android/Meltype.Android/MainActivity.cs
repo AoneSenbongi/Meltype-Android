@@ -331,7 +331,7 @@ public sealed class MainActivity : Activity
             {
                 var entries = NazunaChangeLog.Recent();
                 var status = NazunaChangeLog.LatestRankingStatus() ??
-                    "候補の採点記録はまだありません。Nazunaを選び、日本語の入力中に空白キーで変換すると採点します。";
+                    "候補の採点記録はまだありません。Nazunaを選ぶと、文脈からの英日判定や空白キーでの変換時に採点します。";
                 var changes = entries.Length == 0 ? "候補順の変更や誤字補正はまだありません。" : string.Join("\n\n", entries);
                 new AlertDialog.Builder(this).SetTitle("Nazunaの候補変更ログ")!
                     .SetMessage(status + "\n\n" + changes)!
