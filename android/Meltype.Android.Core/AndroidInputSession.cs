@@ -225,7 +225,7 @@ public sealed class AndroidInputSession : IDisposable
             return true;
         }
         if (code == VirtualKeys.Return && (_qwerty || _preferences.EnterCommitsAsShown || LastAiCorrection is not null) &&
-            View is { } shown)
+            View is { SelectedPrediction: < 0 } shown)
         {
             var text = _displayedRaw == RawInput ? _displayedText ?? shown.Text : shown.Text;
             _host.Send(new ImeEvent.CommittedByApp(new ImeCaret()) { Field = _field() }, text);
@@ -371,7 +371,7 @@ public sealed class AndroidInputSession : IDisposable
     public void SelectPrediction(int index, string expectedCandidate, string expectedText)
     {
         if (!IsCurrentPrediction(index, expectedCandidate, expectedText)) return;
-        Send(new ImeEvent.CandidateClicked(index));
+        Send(new ImeEvent.CandidateClicked(index) { PreviewPrediction = true });
     }
     public void ForgetPrediction(int index, string expectedCandidate, string expectedText)
     {

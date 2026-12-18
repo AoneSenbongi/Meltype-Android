@@ -160,18 +160,24 @@ internal static class CompositionController
         return Result(state, env, consumed: true);
     }
 
-    /// <summary>予測変換の候補を番号で選んで確定する (Meltype IME の候補の一覧をクリックしたとき)。</summary>
-    public static SessionResult CommitPredictionAt(CompositionState state, CompositionEnv env, int index)
+    /// <summary>予測候補を番号で選ぶ。プレビュー時は Tab と同じく未確定のままにする。</summary>
+    public static SessionResult SelectPredictionAt(CompositionState state, CompositionEnv env, int index, bool preview)
     {
         // 予測の候補 (表示したときの入力が持っている) の後ろは、入力中の文節の候補。表示していない予測の候補は確定しない
         if (state.Scene is CompositionScene.Typing { Input: var shown } && shown.Predictions?.Items.Count is var listed && index >= (listed ?? 0))
             return TypingCandidates.TypingConversion(shown, env) is { } clauseCandidates
                 ? SelectTypingCandidate(state, env, shown, clauseCandidates, index - (listed ?? 0))
                 : Current(state, env);
-        if (state.Scene is CompositionScene.Typing { Input: var typing } && CompositionPredictions.WithCurrentPredictions(typing, env).Predictions?.Items is { } predictions && index >= 0 && index < predictions.Count)
+        if (state.Scene is CompositionScene.Typing { Input: var typing } && CompositionPredictions.WithCurrentPredictions(typing, env) is { Predictions: { } list } predicted &&
+            index >= 0 && index < list.Items.Count)
         {
-            var input = CompositionLifecycle.UpdateInput(state, typing, typing with { Text = CompositionText.MergeTail(typing.Text) }).Input;
-            CompositionCommit.CommitPrediction(state, input, env, predictions[index]);
+            if (preview)
+                CompositionLifecycle.UpdateInput(state, typing, predicted with { Predictions = list with { Index = index } });
+            else
+            {
+                var input = CompositionLifecycle.UpdateInput(state, typing, typing with { Text = CompositionText.MergeTail(typing.Text) }).Input;
+                CompositionCommit.CommitPrediction(state, input, env, list.Items[index]);
+            }
             CompositionPresentation.UpdateView(state, env);
         }
         return Result(state, env, consumed: true);

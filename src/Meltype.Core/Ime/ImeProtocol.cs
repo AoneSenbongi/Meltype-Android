@@ -134,6 +134,10 @@ public abstract record ImeEvent
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool CommitThroughClause { get; init; }
 
+        /// <summary>予測候補だけを未確定のまま選ぶ。同じ一覧の文節候補には適用しない。</summary>
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool PreviewPrediction { get; init; }
+
         internal override T Match<T>(Cases<T> cases) => cases.CandidateClicked(this);
     }
 

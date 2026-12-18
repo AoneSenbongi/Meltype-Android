@@ -163,7 +163,7 @@ internal static class ImeSession
             CommittedByApp = _ => CommittedOutside(state, env),
             // 番号は前の応答の一覧 (変換の候補か、予測変換の候補とその後ろに並べた入力中の文節の候補か) で読む
             CandidateClicked = clicked => clicked.CommitThroughClause && !active ? Unchanged(state, env)
-                : state.ListedPredictions ? SelectPrediction(state, env, clicked.Index)
+                : state.ListedPredictions ? SelectPrediction(state, env, clicked.Index, clicked.PreviewPrediction)
                 : SelectCandidate(state, env, clicked.Index, clicked.CommitThroughClause),
             CandidateHighlighted = highlighted => state.ListedPredictions ? Unchanged(state, env) : SelectCandidate(state, env, highlighted.Index),
             ConversionFinished = _ => active && RefreshConversion(state, env) is { } refreshed ? refreshed : Unchanged(state, env),
@@ -580,8 +580,9 @@ internal static class ImeSession
     public static SessionResult SelectCandidate(ImeSessionState state, ImeEnv env, int index, bool commitThroughClause = false) =>
         Call(state, Env(state, env), c => CompositionController.SelectCandidate(state.Composition, c, index, commitThroughClause));
 
-    /// <summary>候補の一覧で予測変換の候補をクリックしたとき。その候補を確定する。後ろに並べた入力中の文節の候補なら、その文節までを確定する。</summary>
-    public static SessionResult SelectPrediction(ImeSessionState state, ImeEnv env, int index) => Call(state, Env(state, env), c => CompositionController.CommitPredictionAt(state.Composition, c, index));
+    /// <summary>候補の一覧で予測変換の候補をクリックしたとき。プレビュー時は確定せずに選ぶ。後ろに並べた入力中の文節の候補なら、その文節までを確定する。</summary>
+    public static SessionResult SelectPrediction(ImeSessionState state, ImeEnv env, int index, bool preview = false) =>
+        Call(state, Env(state, env), c => CompositionController.SelectPredictionAt(state.Composition, c, index, preview));
 
     internal static ImeOutput? EditLocalComposition(ImeSessionState state, ImeEnv env,
         Func<CompositionState, CompositionEnv, bool> edit, long rev)
