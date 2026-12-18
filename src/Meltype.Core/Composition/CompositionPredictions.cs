@@ -22,19 +22,6 @@ internal static class CompositionPredictions
         var key = PredictionKey(input);
         if (input.Predictions?.Key == key) return input;
         var items = BuildPredictions(input, env);
-        // 訂正は予測の末尾にだけ出す。入力・通常の変換候補は変更しない。
-        if (items.Count < Predictor.MaxPredictions && env.Settings.PredictiveCandidates && env.Settings.LearningEnabled &&
-            !CompositionLifecycle.IsPrivate(input, env) && input.Reconversion == null && !input.ModeByKey &&
-            input.Text is { Mode: DisplayMode.Auto, Caret: null, Settled: null } text &&
-            text.TypedRaw is { Length: >= 4 and <= 32 } raw && env.Services.Corrections?.Repeated(raw) is { } fix &&
-            fix.Length is >= 4 and <= 32 && fix.All(char.IsAsciiLetterLower) && raw.All(char.IsAsciiLetterLower) &&
-            !env.Detector.Words.IsKnownEnglishWord(CompositionText.LearnedLanguages(env), raw) &&
-            env.Services.UserDictionary?.Lookup(raw).Count is not > 0)
-        {
-            var kana = env.Detector.Words.Romaji.ConvertLenient(fix, final: true);
-            if (kana.All(KanaChars.IsHiraganaOrLongMark) && items.All(item => item.Text != kana))
-                items.Add(new Prediction(kana, "", kana));
-        }
         return input with { Predictions = new PredictionList(key, items) };
     }
 

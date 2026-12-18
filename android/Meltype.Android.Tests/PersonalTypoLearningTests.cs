@@ -2,6 +2,7 @@
 using Meltype.AndroidCore;
 using Meltype.Ime;
 using Meltype.Config;
+using Meltype.Composition;
 
 internal static class PersonalTypoLearningTests
 {
@@ -76,14 +77,79 @@ internal static class PersonalTypoLearningTests
                 throw new Exception("Learning threshold or privacy violation");
         }
         foreach (var c in "chinamoni") s.Character(c);
-        var offered = s.View?.Predictions?.Contains("ちなみに") == true;
-        if (offered != (enabled && !sensitive)) throw new Exception("Correction suggestion or privacy failed");
         s.Space(false);
-        if (s.RawInput != "chinamoni") throw new Exception("Learned correction overwrote input");
+        if (!enabled || sensitive)
+        {
+            if (s.View?.Candidates.Contains("ちなみに") == true) throw new Exception("Private suggestion");
+            return;
+        }
+        void Check(int rank)
+        {
+            if (s.View is not { Converting: true } v || v.Candidates.ToList().IndexOf("ちなみに") != rank)
+                throw new Exception($"Expected rank {rank + 1}: {string.Join("|", s.View?.Candidates ?? [])}");
+        }
+        void Open()
+        {
+            foreach (var c in "chinamoni") s.Character(c);
+            s.Space(false);
+        }
+        Check(1);
+        if (s.View!.Text == "ちなみに") throw new Exception("Manual edits counted as selections");
+        s.Key(13);
+        Open();
+        Check(2);
+        for (int i = 0; i < 2; i++)
+        {
+            var v = s.View!;
+            s.SelectCandidateText("ちなみに", v.Text, v.SelectedClause);
+            if (f.Edits.Last().Text != "ちなみに") throw new Exception("Wrong selected spelling");
+            Open();
+            Check(i == 0 ? 1 : 0);
+        }
+        if (s.View!.Text != "ちなみに") throw new Exception("Missing automatic spelling");
+        s.Key(13);
+        LearningSaves.FlushAll();
+        if (new LearningData(f.DirectoryPath).Corrections.Correction("chinamoni")?.Index != 0)
+            throw new Exception("Automatic correction lost on reload");
+        Open();
+        Check(0);
+        var automatic = s.View!;
+        s.SelectCandidateText(automatic.Candidates[1], automatic.Text, automatic.SelectedClause);
+        Open();
+        Check(1);
+    }
+
+    private sealed class TestZenz : IContextEvaluator
+    {
+        public Task<string?> EvaluateAsync(ContextRequest request, CancellationToken token) =>
+            Task.FromResult<string?>(request.Reading == "ちなみに" && request.Left == "前" && request.Right == "後" &&
+                request.Candidates.Contains("ちなみに") ? "因みに" : null);
+    }
+
+    private static void CheckModel(bool nazuna)
+    {
+        var queue = new System.Collections.Concurrent.ConcurrentQueue<Action>();
+        IContextEvaluator evaluator = nazuna
+            ? new NazunaTypoEvaluator((prompt, completions, _) => Task.FromResult<double[]?>(
+                completions.Select(c => prompt.EndsWith("前") && c == "因みに後" ? 10d : 0d).ToArray()))
+            : new TestZenz();
+        using var review = new AndroidZenzReview(evaluator, new AndroidMozcConverter(
+            MozcCandidateTests.SingleClause("ちなみに", "因みに"), learning: false), queue.Enqueue,
+            () => throw new Exception("AI overwrote a pending suggestion"), null);
+        review.Observe("chinamoni", new CompositionView("ちなもに", [], -1, false, ""),
+            ("ちなみに", true), "前", "後", learned: true);
+        if (!SpinWait.SpinUntil(() =>
+        {
+            while (queue.TryDequeue(out var action)) action();
+            return review.Spelling == "因みに";
+        }, 3000) || review.Replacement != null || review.AcceptedReading != null)
+            throw new Exception("AI failed to rank learned spellings: " + nazuna);
     }
 
     public static void Run()
     {
+        CheckModel(false);
+        CheckModel(true);
         var history = new Meltype.Learning.ConversionHistory(null);
         for (int i = 0; i < 40; i++) history.Remember("はし", "橋", countChoice: true);
         history.Remember("はし", "箸", countChoice: true);

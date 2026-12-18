@@ -7,28 +7,30 @@ namespace Meltype.AndroidCore;
 internal sealed class AndroidZenzReview(IContextEvaluator evaluator, AndroidMozcConverter mozc, Action<Action> dispatch,
     Action publish, Action<string>? diagnostic, Action<string, string>? corrected = null) : IDisposable
 {
-    private sealed record Review(string Raw, string Baseline, string Reading, bool Typo, string Before, string After);
+    private sealed record Review(string Raw, string Baseline, string Reading, bool Typo, string Before, string After, bool Learned);
     private Review? _current;
     private CancellationTokenSource? _pending;
     private string? _replacement;
     private bool _disposed;
 
+    public string? Spelling { get; private set; }
     public string? Replacement => _replacement;
     public (string Raw, string Reading)? AcceptedReading =>
         _replacement is not null && _current is { Typo: true } review ? (review.Raw, review.Reading) : null;
 
-    public void Observe(string raw, CompositionView? view, (string Reading, bool Typo)? proposal, string? before, string? after)
+    public void Observe(string raw, CompositionView? view, (string Reading, bool Typo)? proposal, string? before, string? after, bool learned = false)
     {
         if (_disposed || view is not { Converting: false, CaretBack: 0 } ||
             view.Text.Length is < 2 or > 64 || proposal is not { } reading ||
             (!reading.Typo && view.Text.Any(char.IsAsciiLetterOrDigit)) ||
-            (reading.Typo && !view.Text.Any(char.IsAsciiLetterLower)))
+            (reading.Typo && !learned && !view.Text.Any(char.IsAsciiLetterLower)))
         {
             Reset();
             return;
         }
 
-        var next = new Review(raw, view.Text, reading.Reading, reading.Typo, before ?? "", after ?? "");
+        // 学習済みのローマ字と訂正後の読みを比較。採点は候補の表記だけに使う。
+        var next = new Review(raw, learned ? raw : view.Text, reading.Reading, reading.Typo, before ?? "", after ?? "", learned);
         if (next == _current) return;
         Reset();
         _current = next;
@@ -65,6 +67,11 @@ internal sealed class AndroidZenzReview(IContextEvaluator evaluator, AndroidMozc
             if (_disposed || cancellation.IsCancellationRequested || _current != review || result is null) return;
             diagnostic?.Invoke((review.Typo ? "typo" : "context") + (result == review.Baseline ? " kept" : " applied"));
             if (result == review.Baseline) return;
+            if (review.Learned)
+            {
+                Spelling = result;
+                return;
+            }
             _replacement = result;
             publish();
             corrected?.Invoke(review.Baseline, result);
@@ -78,6 +85,7 @@ internal sealed class AndroidZenzReview(IContextEvaluator evaluator, AndroidMozc
 
     public void Reject()
     {
+        Spelling = null;
         _pending?.Cancel();
         _replacement = null;
         publish();
@@ -85,6 +93,7 @@ internal sealed class AndroidZenzReview(IContextEvaluator evaluator, AndroidMozc
 
     public void Reset()
     {
+        Spelling = null;
         _pending?.Cancel();
         _pending?.Dispose();
         _pending = null;

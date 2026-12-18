@@ -42,7 +42,7 @@ public sealed class AndroidInputSession : IDisposable
         if (nazuna is not null && dispatch is not null)
         {
             Nazuna = new AndroidNazunaReview(nazuna.ScoreProseAsync, dispatch, nazuna);
-            _nazunaTypo = new AndroidZenzReview(new NazunaTypoEvaluator(nazuna),
+            _nazunaTypo = new AndroidZenzReview(new NazunaTypoEvaluator(nazuna.ScoreProseAsync),
                 new AndroidMozcConverter(mozcTransport, learning: false),
                 dispatch, PublishCorrection, null, NazunaChangeLog.RecordCorrection);
         }
@@ -74,12 +74,18 @@ public sealed class AndroidInputSession : IDisposable
                 !English && !_katakana && _brackets is null &&
                 !field.Traits.Any(t => t is ImeTrait.Password or ImeTrait.Email or ImeTrait.Numeric);
             (string Reading, bool Typo)? proposal = null;
-            if (allowed && view is { Converting: false })
+            var learned = false;
+            if (allowed && view is { Converting: false, SelectedPrediction: < 0 })
             {
-                if (!_preferences.LocalNazuna) proposal = _host.ZenzReading();
+                if (_preferences.LearningEnabled && !field.Traits.Contains(ImeTrait.Private) && _host.LearnedReading() is { } fix)
+                {
+                    proposal = (fix, true);
+                    learned = true;
+                }
+                else if (!_preferences.LocalNazuna) proposal = _host.ZenzReading();
                 else if (_host.NazunaTypoReading() is { } reading) proposal = (reading, true);
             }
-            correction.Observe(RawInput, view, proposal, field.Before, field.After);
+            correction.Observe(RawInput, view, proposal, field.Before, field.After, learned);
         }
         if (Nazuna != null && _preferences.LocalNazuna && _zenzAllowed() && !English && !_katakana &&
             _brackets == null && view is { Converting: false, SelectedPrediction: < 0 })
@@ -109,7 +115,7 @@ public sealed class AndroidInputSession : IDisposable
     private ImeOutput Send(ImeEvent e)
     {
         Nazuna?.Cancel();
-        return _host.Send(e with { Field = _field() });
+        return _host.Send(e with { Field = _field() }, spelling: ActiveCorrection?.Spelling);
     }
 
     private void RankNazuna(CompositionView? view)

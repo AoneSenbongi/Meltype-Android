@@ -182,6 +182,43 @@ public sealed class ImeHost
             !ZenzTypos.Value.IsKnownReading(mistaken) && ZenzTypos.Value.IsKnownReading(corrected);
     }
 
+    internal (string Right, string Kana, int Index)? LearnedSpelling(string raw, string instance = "")
+    {
+        if (raw.Length is < 4 or > 32 || _parts.Services.Corrections?.Correction(raw) is not { } fix ||
+            !CanLearnCorrection(raw, fix.Right, instance)) return null;
+        return (fix.Right, _parts.Detector.Words.Romaji.ConvertLenient(fix.Right, final: true), fix.Index);
+    }
+
+    internal ImeOutput? OfferSpelling(string raw, string right, string candidate, int index, string instance = "") =>
+        EditLocalComposition(instance, (state, env) =>
+        {
+            if (state.Scene is not CompositionScene.Converting scene || scene.Input.Text.TypedRaw != raw ||
+                !CompositionLifecycle.Learning(state, scene.Input, env)) return false;
+            var open = scene.Conversion;
+            var normal = string.Concat(open.ChosenClauses.Select(c => c.Text));
+            if (normal == candidate || open.Clauses.Any(c => c is Clause.Fixed or Clause.Rewritten)) return false;
+            var choices = open.Clauses is [Clause.Whole previous]
+                ? new Dictionary<string, IReadOnlyList<Clause>>(previous.Alternatives)
+                : new Dictionary<string, IReadOnlyList<Clause>> { [normal] = open.Clauses };
+            var items = open.Clauses.Count == 1 ? open.SelectedClause.Candidates.ToList() : new List<string> { normal };
+            if (!items.Contains(raw)) { items.Add(raw); choices[raw] = [new Clause.Fixed(raw, true, [raw])]; }
+            items.Remove(candidate);
+            items.Insert(Math.Min(index, items.Count), candidate);
+            choices[candidate] = [new Clause.Fixed(candidate, false, [candidate]) { NotLearned = [candidate] }];
+            var whole = new Clause.Whole(raw, items, choices) { Raw = raw, Spelling = (right, candidate) };
+            CompositionLifecycle.Update(state, scene, new Conversion([whole], open.StartedBy, open.PreferJapanese)
+                { Expansions = open.Expansions });
+            return true;
+        });
+
+    internal (string Right, string Candidate, bool Changed)? SpellingOffer(string instance = "")
+    {
+        if (!_sessions.TryGetValue(instance, out var session) ||
+            session.Composition.Scene is not CompositionScene.Converting { Conversion: var open } ||
+            open.Clauses is not [Clause.Whole { Spelling: { } fix }]) return null;
+        return (fix.Right, fix.Candidate, open.SelectedClause.Changed);
+    }
+
     internal string? AmbiguousReading(string raw, string instance = "")
     {
         if (raw.Length is < 3 or > 24 || !raw.All(char.IsAsciiLetterLower) ||

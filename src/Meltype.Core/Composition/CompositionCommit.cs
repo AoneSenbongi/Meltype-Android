@@ -75,10 +75,14 @@ internal static class CompositionCommit
         // 間違えて選んだ案やその場限りの案まで覚えると、次からの判定を崩すため。判定の精度が上がったら、学習するかを見直す。
         // 文節が 1 つの案の、その文節の候補 (Shift+Space で変換した make の まけ) を選んだときは、その文節で選んだときと同じく学習する。
         // 案が 1 つだけで文全体の文節にならなかったときと、同じ候補を選んで学習が変わらないようにするため
+        var resized = conversion?.Edits.Resized == true;
         var chosenWhole = conversion?.ChosenClauses is [{ Clause: Clause.Whole, Changed: true }];
         if (scene is CompositionScene.Converting converting)
         {
             conversion = ConversionStart.SplitWholeSentence(converting.Conversion);
+            // 文全体の候補を確定時に分解しただけでは、区切りの変更として学習しない。
+            if (!resized && conversion.Edits.Resized)
+                conversion = conversion with { Edits = conversion.Edits with { Resized = false } };
             scene = CompositionLifecycle.Update(state, converting, conversion);
         }
         var clauses = conversion?.ChosenClauses;

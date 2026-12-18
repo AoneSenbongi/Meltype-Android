@@ -113,6 +113,8 @@ internal sealed class ConversionHistory
         public string Text { get; set; } = "";
         public DateTime Used { get; set; }
         public Dictionary<string, int>? Votes { get; set; }
+        public int Accepted { get; set; }
+        public int Skipped { get; set; }
     }
 
     /// <summary>
@@ -203,6 +205,33 @@ internal sealed class ConversionHistory
         }
     }
 
+    internal (string Right, int Index)? Correction(string raw)
+    {
+        lock (_gate)
+        {
+            if (!_entries.TryGetValue(raw, out var e)) return null;
+            return (e.Text, e.Accepted >= 2 ? 0 : 1 + Math.Clamp(e.Skipped, 0, 7));
+        }
+    }
+
+    internal void Feedback(string raw, string right, bool accepted)
+    {
+        lock (_gate)
+        {
+            if (!_entries.TryGetValue(raw, out var e) || e.Text != right) return;
+            if (accepted)
+            {
+                e.Accepted = Math.Min(2, e.Accepted + 1);
+                e.Skipped = 0;
+            }
+            else if (e.Accepted >= 2) e.Accepted = 1;
+            else e.Skipped = Math.Min(7, e.Skipped + 1);
+            e.Used = DateTime.UtcNow;
+            Version++;
+        }
+        _saver.Request();
+    }
+
     internal string? Repeated(string reading)
     {
         lock (_gate)
@@ -227,7 +256,11 @@ internal sealed class ConversionHistory
                 if (best.Value > votes[text]) text = best.Key;
                 if (votes.Count > 8) votes.Remove(votes.Where(p => p.Key != text).MinBy(p => p.Value).Key);
             }
-            _entries[reading] = new Entry { Text = text, Used = DateTime.UtcNow, Votes = votes };
+            var entry = _entries.GetValueOrDefault(reading);
+            if (entry?.Text != text) entry = new Entry { Text = text };
+            entry.Used = DateTime.UtcNow;
+            entry.Votes = votes;
+            _entries[reading] = entry;
             if (_entries.Count > MaxEntries)
             {
                 foreach (var old in _entries.OrderBy(e => e.Value.Used).Take(_entries.Count - MaxEntries * 9 / 10).Select(e => e.Key).ToList())

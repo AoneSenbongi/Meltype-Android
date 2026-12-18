@@ -50,6 +50,7 @@ public sealed class AndroidCoreHost : IDisposable
     public ImeOutput? Last { get; private set; }
     public string RawInput => _host.RawInput();
     public (string Reading, bool Typo)? ZenzReading() => _host.ZenzReading();
+    internal string? LearnedReading() => _host.LearnedSpelling(RawInput)?.Kana;
     internal string? AmbiguousReading(string raw) => _host.AmbiguousReading(raw);
     internal bool ApplyLanguage(string raw, bool english) => ApplyLocalEdit(() => _host.ApplyLanguage(raw, english));
     public string? NazunaTypoReading() => _host.NazunaTypoReading();
@@ -124,7 +125,7 @@ public sealed class AndroidCoreHost : IDisposable
         return new AndroidCoreHost(directory, new AndroidMozcHelper(transport), output, dispatch ?? (action => action()), clipboard);
     }
 
-    public ImeOutput Send(ImeEvent e, string? committedText = null)
+    public ImeOutput Send(ImeEvent e, string? committedText = null, string? spelling = null)
     {
         lock (_gate)
         {
@@ -142,7 +143,20 @@ public sealed class AndroidCoreHost : IDisposable
             var corrected = wrong != null && e is ImeEvent.CommittedByApp or ImeEvent.CandidateClicked or
                 ImeEvent.CommitRequested or ImeEvent.KeyPressed { Key.Vk: VirtualKeys.Return } ? RawInput : null;
             var learn = wrong != null && corrected != null && _host.CanLearnCorrection(wrong, corrected);
+            var opening = allowed && e is ImeEvent.KeyPressed { Key: { Shift: false } key } &&
+                (key.Vk == VirtualKeys.Space || key.Ch == ' ') && Last?.Result.View is { Converting: false };
+            var offer = allowed && e is ImeEvent.CandidateClicked or ImeEvent.CommitRequested ? _host.SpellingOffer() : null;
+            var original = opening || offer != null ? RawInput : "";
+            var fix = opening ? _host.LearnedSpelling(original) : null;
             Last = _host.Handle(withFacts);
+            if (fix is { } proposal && Last.Result.View is { Converting: true })
+                Last = _host.OfferSpelling(original, proposal.Right, spelling ?? proposal.Kana, proposal.Index) ?? Last;
+            if (offer is { } shown && Last.Result.View == null && Last.Result.Commits is [{ Text: var committed }])
+            {
+                var accepted = committed == shown.Candidate;
+                if (!accepted || shown.Changed || e is ImeEvent.CandidateClicked)
+                    _runtime.Learning.Corrections.Feedback(original, shown.Right, accepted);
+            }
             if (learn && Last.Result.View == null && (Last.Result.Commits.Count > 0 || !string.IsNullOrEmpty(committedText)))
                 _runtime.Learning.Corrections.Remember(wrong!, corrected!, countChoice: true);
             if (Last.Result.View == null || Last.Result.Commits.Count > 0) _beforeDeletion = null;
