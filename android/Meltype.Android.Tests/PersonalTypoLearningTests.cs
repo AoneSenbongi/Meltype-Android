@@ -35,12 +35,16 @@ internal static class PersonalTypoLearningTests
         using var f = new SessionFixture(MozcCandidateTests.TwoClauses);
         var s = f.Session;
         s.SetPreferences(new() { LearningEnabled = true });
-        for (int i = 0; i < 3; i++)
+        for (int i = 0; i < 4; i++)
         {
             foreach (var c in "nihongogaku") s.Character(c);
             if (!f.WaitFor(() => s.View?.Text == "日本語学" || s.View?.Text == "にほんごがく")) throw new Exception("Missing reading");
             s.Key(0x25);
-            if (i < 2) s.Key(0x27, shift: true);
+            if (i < 3)
+            {
+                if (s.View?.Clauses is not ["日本", "語学"]) throw new Exception("Weak evidence displaced the engine");
+                s.Key(0x27, shift: true);
+            }
             if (s.View?.Clauses is not [var first, var second] || first == "日本" || second == "語学")
                 throw new Exception($"Expected 日本語|学 after resize or recall: {i} {string.Join("|", s.View?.Clauses ?? [])}");
             s.Key(13);
@@ -72,8 +76,10 @@ internal static class PersonalTypoLearningTests
                 throw new Exception("Learning threshold or privacy violation");
         }
         foreach (var c in "chinamoni") s.Character(c);
+        var offered = s.View?.Predictions?.Contains("ちなみに") == true;
+        if (offered != (enabled && !sensitive)) throw new Exception("Correction suggestion or privacy failed");
         s.Space(false);
-        if ((s.RawInput == "chinamini") != (enabled && !sensitive)) throw new Exception("Typo learning: " + s.RawInput);
+        if (s.RawInput != "chinamoni") throw new Exception("Learned correction overwrote input");
     }
 
     public static void Run()
@@ -84,6 +90,11 @@ internal static class PersonalTypoLearningTests
         if (history.Get("はし") != "橋") throw new Exception("Strong preference lost");
         for (int i = 0; i < 20; i++) history.Remember("はし", "箸", countChoice: true);
         if (history.Get("はし") != "箸") throw new Exception("Old preference never adapts");
+        var splits = new Meltype.Learning.ConversionHistory(null);
+        for (int i = 0; i < 4; i++) splits.Remember("にほんごがく", "にほんご がく", true);
+        for (int i = 0; i < 3; i++) splits.Remember("にほんごがく", "にほん ごがく", true);
+        if (splits.PreferredSplit("にほんごがく", "にほん ごがく", 2) != null)
+            throw new Exception("Engine preference ignored competing evidence");
         Choices();
         Boundaries();
         Typos(true, false);

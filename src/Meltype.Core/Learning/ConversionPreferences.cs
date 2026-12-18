@@ -191,6 +191,18 @@ internal sealed class ConversionHistory
         lock (_gate) return _entries.TryGetValue(reading, out var entry) ? entry.Text : null;
     }
 
+    // 今回の変換結果にも票を足す。学習した区切りが僅差なら通常の結果を保つ。
+    internal string? PreferredSplit(string reading, string current, int engineWeight)
+    {
+        lock (_gate)
+        {
+            if (!_entries.TryGetValue(reading, out var entry) || entry.Text == current ||
+                entry.Votes is not { } votes) return null;
+            return votes.GetValueOrDefault(entry.Text) > engineWeight + votes.GetValueOrDefault(current)
+                ? entry.Text : null;
+        }
+    }
+
     internal string? Repeated(string reading)
     {
         lock (_gate)

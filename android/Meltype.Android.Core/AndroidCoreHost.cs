@@ -137,12 +137,6 @@ public sealed class AndroidCoreHost : IDisposable
                 var raw = RawInput;
                 if (raw.Length is >= 4 and <= 32 && raw.All(char.IsAsciiLetterLower)) _beforeDeletion ??= raw;
             }
-            if (allowed && e is ImeEvent.KeyPressed { Key: { Shift: false } key } &&
-                (key.Vk == VirtualKeys.Space || key.Ch == ' ') && _beforeDeletion == null &&
-                RawInput is { Length: >= 4 and <= 32 } typed && _runtime.Learning.Corrections.Repeated(typed) is { } fix &&
-                _host.CanLearnCorrection(typed, fix))
-                _host.CorrectSpelling(typed, fix);
-
             // 削除や変換開始だけでは学習しない。本人が訂正した同じ入力の確定を待つ。
             var wrong = _beforeDeletion;
             var corrected = wrong != null && e is ImeEvent.CommittedByApp or ImeEvent.CandidateClicked or

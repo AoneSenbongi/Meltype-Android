@@ -182,18 +182,6 @@ public sealed class ImeHost
             !ZenzTypos.Value.IsKnownReading(mistaken) && ZenzTypos.Value.IsKnownReading(corrected);
     }
 
-    internal ImeOutput? CorrectSpelling(string wrong, string right, string instance = "") =>
-        EditLocalComposition(instance, (state, _) =>
-        {
-            if (state.Scene is not CompositionScene.Typing { Input: var input } || input.Text.TypedRaw != wrong) return false;
-            CompositionLifecycle.UpdateInput(state, input, input with
-            {
-                Text = input.Text with { Keys = [.. right.Select(c => new TypedKey.Letter(c))] },
-                Predictions = null
-            });
-            return true;
-        });
-
     internal string? AmbiguousReading(string raw, string instance = "")
     {
         if (raw.Length is < 3 or > 24 || !raw.All(char.IsAsciiLetterLower) ||

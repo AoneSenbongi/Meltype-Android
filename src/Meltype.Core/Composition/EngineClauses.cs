@@ -153,8 +153,23 @@ internal static class EngineClauses
     /// <summary>日本語のかなを変換エンジンで文節に区切って変換し、変換エンジンの答えを直す (<see cref="AnswerFixes.Fix"/>)。</summary>
     private static List<Clause> ConvertWithEngine(CompositionInput input, CompositionEnv env, string kana, bool afterEnglish, string before, ZenzaiUse zenzai, char? following = null)
     {
-        if (env.Settings.LearningEnabled && !CompositionLifecycle.IsPrivate(input, env) &&
-            env.Services.Boundaries?.Repeated(kana) is { } saved &&
+        var result = Engine(env, kana, before, zenzai, following);
+        IReadOnlyList<ConversionClause> parts = result ?? [.. SplitAtMarks(new ConversionClause(kana, kana))];
+        var context = new AnswerContext(EngineClauses.CueBefore(env) + EnglishInComposition(input, env), env.Context().FollowingText ?? "", env.Context().PrecedingText ?? "", afterEnglish, TypedLetterOrDigit(input),
+            ContextRule: (reading, surrounding, text) => env.Services.ContextRules?.Choose(reading, surrounding, text, t => Standalone(env, t)),
+            Learned: env.Learning.LearnedConversion,
+            UserWords: reading => env.Services.UserDictionary?.Lookup(reading) ?? [],
+            IsListedReading: reading => env.Services.Candidates?.Contains(reading) == true,
+            Convert: (reading, text) => Convert(env, reading, text, zenzai),
+            StartsWithSuruForm: reading => WordJudge.SuruForms.Any(reading.StartsWith));
+        List<Clause> normal = [.. AnswerFixes.Fix(parts, kana, before, context).Select(a => (Clause)new Clause.Japanese(a.Reading, [.. a.Candidates])
+        {
+            EngineAnswer = a.Engine, Zenzai = a.Zenzai,
+            EngineCandidates = result is not null ? a.EngineCandidates ?? [] : null,
+        })];
+        if (kana.Length is >= 3 and <= 32 && env.Settings.LearningEnabled && !CompositionLifecycle.IsPrivate(input, env) &&
+            env.Services.Boundaries?.PreferredSplit(kana, string.Join(" ", normal.Select(c => c.Reading)),
+                result == null ? 1 : result.Any(c => c.Zenzai) ? 3 : 2) is { } saved &&
             saved.Split(' ') is { Length: >= 1 and <= 8 } partsSaved && partsSaved.All(p => p.Length > 0) &&
             string.Concat(partsSaved) == kana && env.Services.UserDictionary?.Lookup(kana).Count is not > 0)
         {
@@ -167,20 +182,7 @@ internal static class EngineClauses
             }
             return restored;
         }
-        var result = Engine(env, kana, before, zenzai, following);
-        IReadOnlyList<ConversionClause> parts = result ?? [.. SplitAtMarks(new ConversionClause(kana, kana))];
-        var context = new AnswerContext(EngineClauses.CueBefore(env) + EnglishInComposition(input, env), env.Context().FollowingText ?? "", env.Context().PrecedingText ?? "", afterEnglish, TypedLetterOrDigit(input),
-            ContextRule: (reading, surrounding, text) => env.Services.ContextRules?.Choose(reading, surrounding, text, t => Standalone(env, t)),
-            Learned: env.Learning.LearnedConversion,
-            UserWords: reading => env.Services.UserDictionary?.Lookup(reading) ?? [],
-            IsListedReading: reading => env.Services.Candidates?.Contains(reading) == true,
-            Convert: (reading, text) => Convert(env, reading, text, zenzai),
-            StartsWithSuruForm: reading => WordJudge.SuruForms.Any(reading.StartsWith));
-        return [.. AnswerFixes.Fix(parts, kana, before, context).Select(a => (Clause)new Clause.Japanese(a.Reading, [.. a.Candidates])
-        {
-            EngineAnswer = a.Engine, Zenzai = a.Zenzai,
-            EngineCandidates = result is not null ? a.EngineCandidates ?? [] : null,
-        })];
+        return normal;
     }
 
     /// <summary>打ったものに英数字があるか (打った記号を戻すか決める <see cref="AnswerFixes"/>・<see cref="KeepTypedSymbols"/> が見る。ライブ変換の控えの key にも入れる)。</summary>

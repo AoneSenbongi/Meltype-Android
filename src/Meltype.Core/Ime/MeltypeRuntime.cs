@@ -57,6 +57,7 @@ public sealed class MeltypeRuntime : IDisposable
             ContextRules = ContextRules.Load(_userDirectory),
             History = Learning.History,
             Boundaries = Learning.Boundaries,
+            Corrections = Learning.Corrections,
             Misspellings = MisspellingDictionary.Load(_userDirectory),
             Languages = Learning.LanguageMemory,
             FieldModes = Learning.FieldModes,
