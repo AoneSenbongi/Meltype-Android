@@ -32,6 +32,8 @@ if (args.Length != 0)
 
 (Action Run, string Name)[] tests =
 [
+    (PunctuationSyncTests.Run, nameof(PunctuationSyncTests)),
+    (TransferTests.Run, nameof(TransferTests)),
     (NazunaRankingLogTests.Run, nameof(NazunaRankingLogTests)),
     (RuleBasedCorrectionTests.Run, nameof(RuleBasedCorrectionTests)),
     (PersonalRomajiTests.Run, nameof(PersonalRomajiTests)),

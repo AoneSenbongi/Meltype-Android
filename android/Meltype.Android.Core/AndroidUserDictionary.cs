@@ -82,7 +82,7 @@ public sealed class AndroidUserDictionary
             throw new InvalidDataException("読みはかな・英数字で1〜100文字、単語は1〜256文字で入力してください。");
         return new(reading, word);
     }
-    private static (List<UserWord> Words, int Skipped) Parse(byte[] bytes)
+    internal static (List<UserWord> Words, int Skipped) Parse(byte[] bytes)
     {
         if (bytes.Length > 1_000_000) throw new InvalidDataException("辞書ファイルは1MBまでです。");
         string text;

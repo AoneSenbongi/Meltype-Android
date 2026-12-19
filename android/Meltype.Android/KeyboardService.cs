@@ -487,7 +487,7 @@ public sealed partial class KeyboardService : InputMethodService
         var godanSymbols = _symbols && _layoutMode == GodanLayout;
         AddKey(controls, _symbols ? (godanSymbols ? "五段" : "ABC") : "123", () => { _extraSymbols = false; _symbols = !_symbols; BuildKeyRows(); Status(); }, height: height, description: godanSymbols ? "GODAN配列に戻る" : "数字・記号と英字配列を切り替える", longAction: ShowExtraSymbols, hint: _symbols ? null : "▴", flickThreshold: Dp(GodanKeyboard.FlickThresholdDp));
         _mode = AddKey(controls, "日英", ToggleMode, height: height, description: "英語専用モードに切り替える", hint: "▴", longAction: ShowCharacterModes, longPressEnabled: false);
-        _punctuation = AddKey(controls, ",", () => Input(_punctuationInput), height: height, hint: ".", repeatTap: RepeatCharacters, longAction: () => Input(_punctuationAlternate));
+        _punctuation = AddKey(controls, ",", () => Input(_punctuationInput, punctuation: false), height: height, hint: ".", repeatTap: RepeatCharacters, longAction: () => Input(_punctuationAlternate, punctuation: true));
         _punctuationHint = (TextView)((FrameLayout)_punctuation.Parent!).GetChildAt(1)!;
         _punctuation.ContentDescription = RepeatCharacters ? "句読点、上フリックで右上の文字、長押しで連続入力" : "句読点、右上の文字は上フリック・長押しで入力";
         AddKey(controls, "空白", InputSpace, 3, height, description: "空白・変換");
@@ -909,7 +909,7 @@ public sealed partial class KeyboardService : InputMethodService
         }
         RefreshPunctuation();
     }
-    private void Input(char c)
+    private void Input(char c, bool? punctuation = null)
     {
         var touch = _pendingLetterTouch?.Original.Letter == c ? _pendingLetterTouch : null;
         _pendingLetterTouch = null;
@@ -919,6 +919,8 @@ public sealed partial class KeyboardService : InputMethodService
         if (_restricted) { CurrentInputConnection?.CommitText(c.ToString(), 1); return; }
         Queue(() =>
         {
+            if (punctuation is bool alternate && _session != null)
+                c = _session.QueuedPunctuation(c, alternate);
             if (_session?.Character(c, touch) == false)
                 ReplayEditorAction(() => CurrentInputConnection?.CommitText(c.ToString(), 1));
         });
@@ -1093,7 +1095,9 @@ public sealed partial class KeyboardService : InputMethodService
         {
             if (generation != Volatile.Read(ref _generation)) return;
             // 次の打鍵がすでに待っていても、確定した文字は捨てない。
-            if (commits.Count == 0 && inputRevision != Volatile.Read(ref _inputRevision)) return;
+            // 句読点キーが切り替わる打鍵では、次の操作待ちでも本文とキー表示を同時に更新する。
+            if (commits.Count == 0 && inputRevision != Volatile.Read(ref _inputRevision) &&
+                (view == null || AndroidInputSession.PredictPunctuation(view.Text, _english) == _punctuationInput)) return;
             var editor = CurrentInputConnection;
             if (editor == null) return;
             editor.BeginBatchEdit();
@@ -1520,6 +1524,7 @@ public sealed partial class KeyboardService : InputMethodService
         if (_restricted || _english)
         {
             _punctuationInput = ','; _punctuationAlternate = '.'; _punctuation.Text = ",";
+            _punctuation.ContentDescription = "句読点、カンマ、上フリックでピリオド";
             if (_punctuationHint != null) _punctuationHint.Text = ".";
             return;
         }
@@ -1528,6 +1533,7 @@ public sealed partial class KeyboardService : InputMethodService
         _punctuationInput = AndroidInputSession.PredictPunctuation(text, false);
         var preferences = _preferences!.Current;
         _punctuation.Text = _punctuationInput == '.' ? preferences.Period : preferences.Comma;
+        _punctuation.ContentDescription = $"句読点、{_punctuation.Text}、上フリックで{(_punctuationInput == '.' ? preferences.Comma : preferences.Period)}";
         _punctuationAlternate = _punctuationInput == '.' ? ',' : '.';
         if (_punctuationHint != null) _punctuationHint.Text = _punctuationInput == '.' ? preferences.Comma : preferences.Period;
     }

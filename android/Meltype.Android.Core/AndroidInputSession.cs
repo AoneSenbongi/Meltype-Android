@@ -248,6 +248,9 @@ public sealed class AndroidInputSession : IDisposable
             View is { SelectedPrediction: < 0 } shown)
         {
             var text = _displayedRaw == RawInput ? _displayedText ?? shown.Text : shown.Text;
+            // 同じ原文でも、画面への反映待ちの句読点は現在の表記で確定する。
+            if (shown.Text.Length > 0 && shown.Text[^1] is '。' or '、' or '，' or '．' or ',' or '.' or '…')
+                text = shown.Text;
             _host.Send(new ImeEvent.CommittedByApp(new ImeCaret()) { Field = _field() }, text);
             return true;
         }
@@ -272,7 +275,13 @@ public sealed class AndroidInputSession : IDisposable
         else _host.RestoreAutomaticMode();
     }
     public char PunctuationCharacter(string? beforeCursor = null) => PredictPunctuation(View?.Text ?? beforeCursor, English);
-    public void SentencePunctuation(string? beforeCursor = null) => Character(PunctuationCharacter(beforeCursor));
+    public char QueuedPunctuation(char displayed, bool alternate)
+    {
+        // 未確定文字がなければキー表示に使った確定済みの文脈を維持する。
+        if (English || string.IsNullOrEmpty(View?.Text)) return displayed;
+        var primary = PunctuationCharacter();
+        return alternate ? primary == '.' ? ',' : '.' : primary;
+    }
     public static char PredictPunctuation(string? text, bool english)
     {
         var ending = (text ?? "").TrimEnd('」', '』', '）', ')', ' ', '\t');

@@ -183,6 +183,8 @@ public sealed class MainActivity : Activity
         RefreshUpdateNotifications();
         UpdateNotifications.RefreshSubscription(this);
         Add("単語登録・辞書の取り込み", ShowDictionary, learningSettings);
+        Add("辞書と学習データを書き出す", () => PickTransfer(true), learningSettings);
+        Add("辞書と学習データを読み込む", () => PickTransfer(false), learningSettings);
         _dictionaryStatus = Label("", 12, MobileStyle.Muted);
         _dictionaryStatus.SetPadding(0, Dp(4), 0, Dp(12)); learningSettings.AddView(_dictionaryStatus); RefreshDictionary();
         var preferences = new InputPreferenceStore(Path.Combine(FilesDir!.AbsolutePath, "input-preferences.json"));
@@ -490,9 +492,72 @@ public sealed class MainActivity : Activity
         });
         dialog.SetPositiveButton("閉じる", (_, _) => { }); dialog.Show();
     }
+    private const int ExportData = 502, ImportData = 503;
+    private bool _transferring;
+
+    private void PickTransfer(bool export)
+    {
+        if (_transferring) return;
+        var intent = new Intent(export ? Intent.ActionCreateDocument : Intent.ActionOpenDocument);
+        intent.AddCategory(Intent.CategoryOpenable);
+        intent.SetType(export ? "application/octet-stream" : "*/*");
+        if (export) intent.PutExtra(Intent.ExtraTitle, "Meltype.meltype-backup");
+        StartActivityForResult(intent, export ? ExportData : ImportData);
+    }
+
+    private async Task Transfer(global::Android.Net.Uri uri, bool export)
+    {
+        if (_transferring) return;
+        _transferring = true;
+        try
+        {
+            var directory = FilesDir!.AbsolutePath;
+            var resolver = ContentResolver!;
+            await Task.Run(() =>
+            {
+                if (export)
+                {
+                    var bytes = AndroidTransfer.Export(directory);
+                    using var output = resolver.OpenOutputStream(uri, "wt") ?? throw new IOException();
+                    output.Write(bytes);
+                    return;
+                }
+                using var input = resolver.OpenInputStream(uri) ?? throw new IOException();
+                using var buffer = new MemoryStream();
+                var chunk = new byte[8192];
+                int n;
+                while ((n = input.Read(chunk, 0, chunk.Length)) > 0)
+                {
+                    if (buffer.Length + n > AndroidTransfer.Limit) throw new InvalidDataException();
+                    buffer.Write(chunk, 0, n);
+                }
+                AndroidTransfer.Import(directory, buffer.ToArray());
+            });
+            if (IsDestroyed) return;
+            RefreshDictionary();
+            Toast.MakeText(this, export ? "書き出しました" : "読み込みました。反映されない場合は端末を再起動してください。", ToastLength.Long)!.Show();
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or
+            System.Text.Json.JsonException or ArgumentException or Java.Lang.Exception)
+        {
+            Toast.MakeText(this, export ? "書き出せませんでした。保存先とデータを確認してください。" :
+                "読み込めませんでした。Meltypeのバックアップを確認してください。", ToastLength.Long)!.Show();
+        }
+        finally { _transferring = false; }
+    }
+
     protected override void OnActivityResult(int requestCode, Result resultCode, Intent? data)
     {
         base.OnActivityResult(requestCode, resultCode, data);
+        if (resultCode == Result.Ok && requestCode is ExportData or ImportData && data?.Data is { Scheme: "content" } uri)
+        {
+            if (requestCode == ExportData) _ = Transfer(uri, true);
+            else new global::Android.App.AlertDialog.Builder(this)!.SetTitle("辞書と学習データを読み込みますか？")!
+                .SetMessage("ファイルに含まれる種類のデータを置き換えます。今のデータを残す場合は先に書き出してください。")!
+                .SetNegativeButton("キャンセル", (_, _) => { })!
+                .SetPositiveButton("置き換える", (sender, args) => { _ = Transfer(uri, false); })!.Show();
+            return;
+        }
         if (requestCode != 501 || resultCode != Result.Ok || data?.Data == null) return;
         try
         {

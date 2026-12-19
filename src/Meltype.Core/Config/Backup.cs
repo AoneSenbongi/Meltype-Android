@@ -49,7 +49,10 @@ public static class Backup
     }
 
     /// <summary>バックアップを作る。戻り値はファイルの中身と、入れたファイルの数。</summary>
-    public static (byte[] Content, int Files) Create(string dataDirectory, string appVersion)
+    public static (byte[] Content, int Files) Create(string dataDirectory, string appVersion) =>
+        Create(dataDirectory, appVersion, TargetFiles(dataDirectory));
+
+    internal static (byte[] Content, int Files) Create(string dataDirectory, string appVersion, IEnumerable<string> names)
     {
         LearningSaves.FlushAll();
         using var stream = new MemoryStream();
@@ -62,7 +65,7 @@ public static class Backup
             writer.WriteString("app", appVersion);
             writer.WriteString("created", DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture));
             writer.WriteStartObject("files");
-            foreach (var name in TargetFiles(dataDirectory))
+            foreach (var name in names)
             {
                 writer.WriteString(name, Convert.ToBase64String(File.ReadAllBytes(Path.Combine(dataDirectory, name))));
                 count++;
@@ -77,7 +80,9 @@ public static class Backup
     /// バックアップを読む (どのファイルも書かない)。戻してよい名前 (<see cref="IsRestorableName"/>) のファイルだけを読み、それ以外は無視する。
     /// 読めなければ InvalidDataException。
     /// </summary>
-    public static BackupContents Read(byte[] content)
+    public static BackupContents Read(byte[] content) => Read(content, IsRestorableName);
+
+    internal static BackupContents Read(byte[] content, Func<string, bool> accept)
     {
         try
         {
@@ -86,7 +91,7 @@ public static class Backup
             if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("format", out var format) || format.GetString() != Format)
                 throw new InvalidDataException("Meltype のバックアップのファイルではありません。");
             return new BackupContents(root.GetProperty("created").GetString() ?? "", root.GetProperty("app").GetString() ?? "",
-                [.. root.GetProperty("files").EnumerateObject().Where(file => IsRestorableName(file.Name)).Select(file => (file.Name, file.Value.GetBytesFromBase64()))]);
+                [.. root.GetProperty("files").EnumerateObject().Where(file => accept(file.Name)).Select(file => (file.Name, file.Value.GetBytesFromBase64()))]);
         }
         // JsonElement は、値の型が違うときも、文字列を UTF-16 にできないとき (不正な UTF-8・片方だけのサロゲート) も InvalidOperationException を投げる
         catch (Exception ex) when (ex is not InvalidDataException)
